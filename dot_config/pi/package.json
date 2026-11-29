@@ -5,6 +5,10 @@
   "pi": {
     "skills": ["pi-*/skills", "pi-vendor/packages/*/skills"],
     "prompts": ["pi-*/prompts/*.md"],
-    "extensions": ["pi-*/extensions/*/index.ts", "pi-vendor/packages/web/extensions/index.ts"]
+    "extensions": [
+      "pi-*/extensions/*/index.ts",
+      "pi-vendor/packages/web/extensions/index.ts",
+      "pi-vendor/packages/pi-secret-shield/src/index.ts"
+    ]
   }
 }
