@@ -3,20 +3,27 @@
 //
 //   node inco.mjs read     prints one JSON reading on stdout
 //   node inco.mjs login    signs in again in the agent's browser and asks for the emailed code
+//   node inco.mjs share    puts this Mac's session in Infisical, for the user's other machines
 //
-// Inco publishes no usage or balance API, so the console's own pages are read with the session a sign-in left in
-// the login Keychain (item SERVICE). The console is a Clerk-protected app: a request with only the long-lived
-// client cookie is answered by a redirect chain (Clerk's handshake) that hands out a fresh session, so the chain is
-// followed with the cookies each hop gives back, and the jar that results replaces the kept one.
+// Inco publishes no usage or balance API, so the console's own pages are read with the session a sign-in left.
+// The console is a Clerk-protected app: a request with only the long-lived client cookie is answered by a redirect
+// chain (Clerk's handshake) that hands out a fresh short session, so the chain is followed with the cookies each hop
+// gives back.
+//
+// One sign-in serves every machine of the user. The session lives in their Infisical (core vault, VAULT_PATH), and
+// each Mac holds a copy in its login Keychain (item SERVICE), which is what a reading uses: Infisical is asked only
+// when this Mac has no copy or the console refuses it, and written when a sign-in or the console changes the session.
+// Both need the Infisical CLI logged in as the user, and the Keychain needs a GUI login session (it is locked over
+// plain SSH).
 //
 // A reading is in one of three states:
 //   { state: "ready", ... }       the console answered as the signed-in account
-//   { state: "signed-out" }       no session is kept, or the console sent the reader to its sign-in page
+//   { state: "signed-out" }       neither this Mac nor Infisical holds a session the console accepts
 //   exit 1, the cause on stderr   anything else: network, a page that no longer has what is read here
 //
 // Every figure is kept as the console prints it ("$35.14", "3.0B"): the page gives no finer number.
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
@@ -25,8 +32,14 @@ import { fileURLToPath } from 'node:url'
 const ORIGIN = 'https://platform.inco.ai'
 const SERVICE = 'herdr-usage-inco'
 const ACCOUNT = 'cookies'
-// The cookies that are the session; the rest (load balancer, bot check, one-hop handshake) is given again each time.
-const KEPT = /^__(client|session|refresh)/
+// The cookies that last: the client and its refresh token. The rest (the minute-long session, load balancer, bot
+// check, one-hop handshake) is given again by each walk.
+const KEPT = /^__(client|refresh)/
+// Where the session lives in the user's Infisical (see the `infisical` skill); core.env names the instance and vault.
+const CORE_ENV = join(homedir(), '.config/infisical/core.env')
+const VAULT_ENV = 'main'
+const VAULT_PATH = '/tools/inco-console'
+const SECRET = 'INCO_CONSOLE_SESSION'
 const MAX_HOPS = 6
 const AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
 // The pinned browser tooling and e2e's project root (see the `web` skill): the sign-in runs there.
@@ -55,10 +68,44 @@ async function keptJar() {
 	return JSON.parse(Buffer.from(raw.trim(), 'base64').toString())
 }
 
+/** A jar as it is stored: its lasting cookies in a fixed order, so two jars holding the same session compare equal. */
+const stored = (jar) =>
+	Buffer.from(JSON.stringify(jar.filter((c) => KEPT.test(c.name)).map(({ name, value, domain }) => ({ name, value, domain })).sort((a, b) => `${a.name} ${a.domain}`.localeCompare(`${b.name} ${b.domain}`)))).toString('base64')
+
 /** Base64 has no character `security -i` would read as syntax; the value goes through stdin, never an argument. */
 async function keep(jar) {
-	const value = Buffer.from(JSON.stringify(jar.filter((c) => KEPT.test(c.name)))).toString('base64')
-	await security(['-i'], `add-generic-password -U -s ${SERVICE} -a ${ACCOUNT} -l "Herdr usage: Inco session" -w "${value}"\n`)
+	await security(['-i'], `add-generic-password -U -s ${SERVICE} -a ${ACCOUNT} -l "Herdr usage: Inco session" -w "${stored(jar)}"\n`)
+}
+
+function infisical(args) {
+	const core = Object.fromEntries([...readFileSync(CORE_ENV, 'utf8').matchAll(/^(\w+)=(.*)$/gm)].map((m) => [m[1], m[2]]))
+	if (!core.INFISICAL_DOMAIN || !core.INFISICAL_CORE_ID) throw new Error(`${CORE_ENV} does not name the Infisical instance and its core vault`)
+	const where = ['--domain', core.INFISICAL_DOMAIN, '--projectId', core.INFISICAL_CORE_ID, '--env', VAULT_ENV, '--path', VAULT_PATH, '--silent']
+	return new Promise((resolve, reject) => {
+		execFile('infisical', [...args, ...where], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, INFISICAL_DISABLE_UPDATE_CHECK: 'true' } }, (error, stdout, stderr) =>
+			error ? reject(new Error(`Infisical could not be reached for the Inco session (is \`infisical login\` done on this Mac?): ${(stderr.trim() || error.message).slice(0, 300)}`)) : resolve(stdout),
+		)
+	})
+}
+
+/** The session every machine shares, or null when no sign-in ever put one in Infisical. */
+async function sharedJar() {
+	const raw = (await infisical(['secrets', 'get', SECRET, '--plain'])).trim()
+	if (!raw) return null
+	if (!/^[A-Za-z0-9+/=]+$/.test(raw)) throw new Error(`${SECRET} in Infisical is not a kept session`)
+	return JSON.parse(Buffer.from(raw, 'base64').toString())
+}
+
+/** Infisical reads a value from a file, never from an argument; the file is private and gone when this returns. */
+async function share(jar) {
+	const private_ = mkdtempSync(join(tmpdir(), 'inco-session-'))
+	try {
+		const file = join(private_, 'value')
+		writeFileSync(file, stored(jar), { mode: 0o600 })
+		await infisical(['secrets', 'set', `${SECRET}=@${file}`])
+	} finally {
+		rmSync(private_, { recursive: true, force: true })
+	}
 }
 
 const bare = (domain) => domain.replace(/^\./, '')
@@ -182,21 +229,51 @@ function billing(text) {
 	return { balance, autoRecharge: text.includes('Auto-recharge') ? recharge.split('.')[0] : null, purchase }
 }
 
-async function read() {
-	let jar = await keptJar()
-	if (!jar) return { state: 'signed-out' }
+/** The console's pages read with a jar, and the jar after the walks; null when the console refuses the jar. */
+async function pagesWith(jar) {
 	const pages = {}
 	for (const path of ['/usage', '/limits', '/billing']) {
 		const got = await page(path, jar)
-		if (!got) return { state: 'signed-out' }
+		if (!got) return null
 		jar = got.jar
 		pages[path] = lines(got.html)
 	}
-	await keep(jar)
+	return { pages, jar }
+}
+
+async function read() {
+	const local = await keptJar()
+	let got = local && (await pagesWith(local))
+	if (got) {
+		// The console replaced a lasting cookie: every machine gets the new one.
+		if (stored(got.jar) !== stored(local)) {
+			await keep(got.jar)
+			await share(got.jar)
+		}
+	} else {
+		// This Mac has no session, or a dead one: another machine may have signed in since.
+		const shared = await sharedJar()
+		if (!shared || (local && stored(shared) === stored(local))) return { state: 'signed-out' }
+		got = await pagesWith(shared)
+		if (!got) return { state: 'signed-out' }
+		await keep(got.jar)
+		if (stored(got.jar) !== stored(shared)) await share(got.jar)
+		console.error('inco: this Mac took the session kept in Infisical')
+	}
+	const { pages } = got
 	return { state: 'ready', ...billing(pages['/billing']), ...limits(pages['/limits']), usage: usage(pages['/usage']) }
 }
 
-/** Signs in through e2e in the shared Chromium with the agent's Bitwarden login; the run keeps the jar itself. */
+/** Puts this Mac's session in Infisical, where the user's other machines take it. */
+async function publish() {
+	const jar = await keptJar()
+	if (!jar) throw new Error('this Mac keeps no Inco session to share: sign in first')
+	await keep(jar)
+	await share(jar)
+}
+
+/** Signs in through e2e in the shared Chromium with the agent's Bitwarden login; the run keeps the jar in the
+ *  Keychain itself, and it is shared from there. */
 async function login() {
 	const tests = join(E2E_ROOT, 'tests/inco')
 	mkdirSync(tests, { recursive: true })
@@ -220,7 +297,8 @@ async function login() {
 		prompt.close()
 		await typed
 		if (code !== 0) throw new Error(`the sign-in run failed with exit ${code}; its trace is under ${E2E_ROOT}/inco-login-out`)
-		console.log('Signed in: the session is kept in the login Keychain.')
+		await publish()
+		console.log('Signed in: the session is kept on this Mac and in Infisical for the others.')
 	} finally {
 		prompt.close()
 		rmSync(private_, { recursive: true, force: true })
@@ -231,8 +309,9 @@ const command = process.argv[2]
 try {
 	if (command === 'read') console.log(JSON.stringify(await read()))
 	else if (command === 'login') await login()
+	else if (command === 'share') await publish()
 	else {
-		console.error('usage: node inco.mjs read|login')
+		console.error('usage: node inco.mjs read|login|share')
 		process.exit(2)
 	}
 } catch (error) {
