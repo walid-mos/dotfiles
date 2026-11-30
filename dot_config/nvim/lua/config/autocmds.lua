@@ -7,6 +7,30 @@ autocmd("TextYankPost", {
   callback = function() vim.hl.on_yank() end,
 })
 
+if vim.env.HC_TERMINAL_ID then
+  local copy_to_viewer = require("vim.ui.clipboard.osc52").copy("+")
+
+  autocmd("TextYankPost", {
+    group = group,
+    desc = "Copy clipboard yanks to the Herdr window displaying this terminal",
+    callback = function()
+      local yank = vim.v.event
+      if yank.operator ~= "y" then return end
+
+      local reg = yank.regname
+      if reg == "" and not vim.tbl_contains(vim.opt.clipboard:get(), "unnamedplus") then return end
+      if reg ~= "" and reg ~= "+" and reg ~= "*" then return end
+
+      local lines = yank.regcontents
+      if yank.regtype == "V" then
+        lines = vim.list_extend({}, lines)
+        lines[#lines + 1] = ""
+      end
+      copy_to_viewer(lines)
+    end,
+  })
+end
+
 autocmd("BufReadPost", {
   group = group,
   desc = "Restore last cursor position",
