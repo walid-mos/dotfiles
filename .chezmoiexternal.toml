@@ -22,3 +22,11 @@
   url = "git@github.com:NextNodeSolutions/pi-nextnode.git"
   refreshPeriod = "168h"
   pull.args = ["--ff-only"]
+
+# Bend, the compiler and prover of the proofs in ~/.pi/agent/proofs (version pinned with its archive's checksum).
+[".local/share/bend"]
+  type = "archive"
+  url = "https://github.com/bendlang/bend/releases/download/v2.0.40/bend-2.0.40-darwin-arm64.tar.gz"
+  checksum.sha256 = "b2be003b041eb6cfc65326be18f79eb2e0bae2189be79a18c507e661b4b6900b"
+  stripComponents = 1
+  exact = true
