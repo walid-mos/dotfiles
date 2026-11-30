@@ -15,6 +15,7 @@ return {
     cmd = "FzfLua",
     opts = {},
     keys = {
+      { "<leader><space>", "<cmd>FzfLua buffers<cr>", desc = "Buffers" },
       { "<leader>ff", "<cmd>FzfLua files<cr>", desc = "Find files" },
       { "<leader>fg", "<cmd>FzfLua live_grep<cr>", desc = "Live grep" },
       { "<leader>fb", "<cmd>FzfLua buffers<cr>", desc = "Buffers" },
