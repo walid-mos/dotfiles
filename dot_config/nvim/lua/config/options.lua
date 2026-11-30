@@ -18,7 +18,8 @@ opt.winborder = "rounded"
 opt.list = true
 opt.listchars = { tab = "» ", trail = "·", nbsp = "␣" }
 
-opt.mouse = "a"
+-- Let the terminal handle mouse selection, including in :messages.
+opt.mouse = ""
 opt.confirm = true
 opt.undofile = true
 opt.swapfile = false
