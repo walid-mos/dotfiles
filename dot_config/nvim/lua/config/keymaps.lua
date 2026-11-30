@@ -15,6 +15,11 @@ map({ "n", "x" }, "k", "v:count == 0 ? 'gk' : 'k'", { expr = true, desc = "Up (s
 map("v", "<", "<gv", { desc = "Indent left (keep selection)" })
 map("v", ">", ">gv", { desc = "Indent right (keep selection)" })
 
+map("n", "<leader>ca", vim.lsp.buf.code_action, { desc = "Code actions" })
+map("n", "<leader>ch", vim.lsp.buf.hover, { desc = "Show documentation" })
+map("n", "<leader>cn", vim.lsp.buf.rename, { desc = "Rename symbol" })
+map("n", "<leader>ce", vim.diagnostic.open_float, { desc = "Show diagnostics" })
+
 map("n", "<leader>ub", function()
   vim.o.background = vim.o.background == "dark" and "light" or "dark"
 end, { desc = "Toggle light/dark background" })
