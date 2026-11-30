@@ -3,6 +3,9 @@ local map = vim.keymap.set
 
 map("n", "<Esc>", "<cmd>nohlsearch<cr>", { desc = "Clear search highlight" })
 
+map("n", "sv", "<cmd>vsplit<cr>", { desc = "Split vertically" })
+map("n", "sh", "<cmd>split<cr>", { desc = "Split horizontally" })
+
 map("n", "<C-h>", "<C-w>h", { desc = "Window left" })
 map("n", "<C-j>", "<C-w>j", { desc = "Window down" })
 map("n", "<C-k>", "<C-w>k", { desc = "Window up" })

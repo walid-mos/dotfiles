@@ -1,3 +1,12 @@
+local function browse_first(picker)
+  return function()
+    require("fzf-lua")[picker]({
+      fzf_opts = { ["--no-input"] = true },
+      keymap = { fzf = { j = "down", k = "up", i = "show-input+unbind(i,j,k)" } },
+    })
+  end
+end
+
 return {
   {
     "stevearc/oil.nvim",
@@ -15,9 +24,9 @@ return {
     cmd = "FzfLua",
     opts = {},
     keys = {
-      { "<leader><space>", "<cmd>FzfLua buffers<cr>", desc = "Buffers" },
-      { "<leader>ff", "<cmd>FzfLua files<cr>", desc = "Find files" },
-      { "<leader>fg", "<cmd>FzfLua live_grep<cr>", desc = "Live grep" },
+      { "<leader><space>", browse_first("buffers"), desc = "Buffers" },
+      { "<leader>ff", browse_first("files"), desc = "Find files" },
+      { "<leader>fg", browse_first("live_grep"), desc = "Live grep" },
       { "<leader>fb", "<cmd>FzfLua buffers<cr>", desc = "Buffers" },
       { "<leader>fr", "<cmd>FzfLua oldfiles<cr>", desc = "Recent files" },
       { "<leader>fh", "<cmd>FzfLua helptags<cr>", desc = "Help tags" },
