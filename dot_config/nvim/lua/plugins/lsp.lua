@@ -2,7 +2,7 @@
 -- configs par défaut ; les surcharges vont dans ~/.config/nvim/lsp/<server>.lua.
 local servers = {
   -- web
-  "vtsls", "eslint", "oxlint", "tailwindcss", "cssls", "jsonls",
+  "astro", "vtsls", "eslint", "oxlint", "tailwindcss", "cssls", "jsonls",
   -- lua / shell
   "lua_ls", "bashls",
   -- odin / python / rust
