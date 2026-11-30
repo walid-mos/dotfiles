@@ -9,7 +9,7 @@ Thème : Rosé Pine Dawn (clair) / Kanagawa Wave (sombre), police GeistMono Nerd
 | Éditeur | Neovim (lazy.nvim) — `~/.config/nvim` |
 | Terminal | Herdr — settings, thèmes, layout `workspace` |
 | Outils | git + delta, lazygit, btop, fastfetch, gh |
-| Apps | Vicinae, Hex, Claude Code (`settings.json` sans `model`), Google Antigravity (`run_onchange_after_42-antigravity.sh.tmpl`) |
+| Apps | Vicinae, Hex, Claude Code (`settings.json` sans `model`) |
 | Paquets | `~/.config/homebrew/Brewfile`, installé automatiquement |
 | Repos à part | `~/.pi/agent`, `~/.config/pi/pi-vendor`, `pi-accor`, `pi-nextnode` (`.chezmoiexternal.toml`), loaded by pi as one package (`~/.config/pi/package.json`) |
 
