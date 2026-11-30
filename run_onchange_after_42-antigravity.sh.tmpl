@@ -1,0 +1,45 @@
+#!/bin/sh
+# Google Antigravity: the app, from Google's own download (`Antigravity.dmg` here belongs to the version set below,
+# which the download page serves under a build number in the URL), installed at the app version macOS already has;
+# and the CLI `agy`, from Google's release manifest, pinned by the sha512 its own install script checks.
+# Only the checksum of the CLI is known from Google: the app is verified by its Google signature instead.
+set -eu
+
+# An unsigned or altered build is never installed.
+verify() {
+    codesign --verify --deep --strict "$1" 2>/dev/null || { echo "$1: signature check failed, not installed" >&2; exit 1; }
+}
+
+version=2.36.0-5596661662220288
+apps=$HOME/Applications
+app=$apps/Antigravity.app
+if [ "$(defaults read "$app/Contents/Info" CFBundleShortVersionString 2>/dev/null || true)" != "$(echo "$version" | cut -d- -f1)" ]; then
+    staging=$(mktemp -d)
+    mounted=
+    trap 'if [ -n "$mounted" ]; then hdiutil detach "$mounted" >/dev/null; fi; rm -rf "$staging"' EXIT
+    mkdir -p "$apps"
+    curl -fsSL -o "$staging/Antigravity.dmg" "https://storage.googleapis.com/antigravity-public/antigravity-hub/$version/darwin-arm/Antigravity.dmg"
+    mounted=$(hdiutil attach -nobrowse -readonly "$staging/Antigravity.dmg" | tail -1 | cut -f3-)
+    ditto "$mounted/Antigravity.app" "$app.new"
+    hdiutil detach "$mounted" >/dev/null
+    mounted=
+    verify "$app.new"
+    rm -rf "$app"
+    mv "$app.new" "$app"
+fi
+
+cli_version=1.5.20
+cli_sha512=06e86a6cf6d7a23b81228675603bd7550bdb5d491d78fb01100dad8880b07e87435c40f636399bf3437ab377712d5d35f180041c7324b8a1c4860428e60779c0
+cli_url=https://storage.googleapis.com/antigravity-public/antigravity-cli/$cli_version-6722198040346624/darwin-arm/cli_mac_arm64.tar.gz
+cli=$HOME/.local/bin/agy
+if [ "$("$cli" --version 2>/dev/null || true)" != "$cli_version" ]; then
+    staging=$(mktemp -d)
+    trap 'rm -rf "$staging"' EXIT
+    mkdir -p "$HOME/.local/bin"
+    curl -fsSL -o "$staging/agy.tar.gz" "$cli_url"
+    echo "$cli_sha512  $staging/agy.tar.gz" | shasum -a 512 -c -
+    tar -xzf "$staging/agy.tar.gz" -C "$staging" antigravity
+    verify "$staging/antigravity"
+    install -m 755 "$staging/antigravity" "$cli"
+    xattr -d com.apple.quarantine "$cli" 2>/dev/null || true
+fi
