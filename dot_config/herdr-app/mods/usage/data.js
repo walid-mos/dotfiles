@@ -61,26 +61,22 @@ async function readInco() {
   return { ...JSON.parse(run.stdout), at: Date.now() };
 }
 
-let pending = null;
-
-/** Reads both sources and publishes the snapshot to every copy. Concurrent callers share one read.
- *  `fresh` makes magpie ask the vendors now, which takes seconds: for a person's click, not a poll. */
-export function refresh({ fresh = false } = {}) {
-  pending ??= (async () => {
-    let quotas, limit;
-    try {
-      const gw = await gateway();
-      [quotas, limit] = await Promise.all([readQuotas(gw, !fresh).catch(failed), readLimit(gw).catch(failed)]);
-    } catch (e) {
-      console.log(`usage: ${e?.message ?? e}`);
-      quotas = limit = failed(e);
-    }
-    const last = snapshot()?.inco;
-    const inco = !fresh && last?.state === "ready" && Date.now() - last.at < INCO_MS ? last : await readInco().catch(failed);
-    for (const r of [quotas, limit, inco]) if (r.state === "failed") console.log(`usage: ${r.cause}`);
-    setShared(SNAPSHOT, { at: Date.now(), quotas, limit, inco });
-  })().finally(() => { pending = null; });
-  return pending;
+/** Reads every source and publishes the snapshot to every copy.
+ *  `fresh` makes magpie ask the vendors now, which takes seconds: for a person's click, not a poll.
+ *  No in-flight read is shared between callers: the app drops a view's task when the view closes, and a read kept
+ *  here would then never end and block every later one. */
+export async function refresh({ fresh = false } = {}) {
+  let quotas, limit;
+  try {
+    const gw = await gateway();
+    [quotas, limit] = await Promise.all([readQuotas(gw, !fresh).catch(failed), readLimit(gw).catch(failed)]);
+  } catch (e) {
+    quotas = limit = failed(e);
+  }
+  const last = snapshot()?.inco;
+  const inco = !fresh && last?.state === "ready" && Date.now() - last.at < INCO_MS ? last : await readInco().catch(failed);
+  for (const r of new Set([quotas, limit, inco])) if (r.state === "failed") console.log(`usage: ${r.cause}`);
+  setShared(SNAPSHOT, { at: Date.now(), quotas, limit, inco });
 }
 
 export const snapshot = () => shared(SNAPSHOT) ?? null;
