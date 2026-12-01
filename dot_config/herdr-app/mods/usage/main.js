@@ -14,7 +14,7 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 const two = (n) => String(n).padStart(2, "0");
 const pct = (n) => `${Math.round(n)}%`;
 const money = (n) => `$${n.toFixed(2)}`;
-const count = (n) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
+const count = (n) => n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
 const title = (s) => s ? s[0].toUpperCase() + s.slice(1) : s;
 
 function span(ms) {
@@ -73,7 +73,7 @@ function height(snap) {
   else if (snap.agy) card(70);
   if (snap.limit.state === "failed") card(70);
   else for (const _ of snap.limit.limits) card(62 + 27);
-  if (snap.inco?.state === "ready") card(44 + 44 + 12 + 78 + snap.inco.usage.models.length * 24 + (snap.inco.busiest ? 36 : 0) + 44);
+  if (snap.inco?.state === "ready") card(40 + 12 + 84 + snap.inco.days.at(-1).models.length * 24 + 12 + 96 + 44);
   else if (snap.inco) card(60);
   return Math.min(MAX_HEIGHT, h);
 }
@@ -98,7 +98,7 @@ class Chip extends View {
       const used = budgetUsed(l);
       if (used !== null) items.push(item(div().text_color(t.dim).child("key"), used));
     }
-    if (snap?.inco?.state === "ready") items.push(h_flex().gap(5).items_center().flex_none().child(mark(t, "inco", 13)).child(snap.inco.balance));
+    if (snap?.inco?.state === "ready") items.push(h_flex().gap(5).items_center().flex_none().child(mark(t, "inco", 13)).child(money(snap.inco.balance)));
     const broken = snap && [snap.quotas, snap.limit, snap.inco, snap.agy].some((r) => r && r.state !== "ready");
     return h_flex().size_full().pr(10).items_center().justify_end().bg(t.chrome).border_b(1).border_color(t.border)
       .child(h_flex().id("usage-chip").h(26).px(8).gap(11).items_center().rounded(6).text_size(11.8).text_color(t.muted)
@@ -198,36 +198,50 @@ class Dropdown extends View {
     if (stats) body.push(div().text_size(11).text_color(t.dim).child(stats));
     return this.card(t, `b-${i}`, head, body);
   }
-  stat(t, label, s) {
+  stat(t, label, value, before) {
     return v_flex().flex_1().min_w(0).gap(3)
       .child(div().text_size(10.5).text_color(t.dim).child(label))
-      .child(div().font_semibold().text_color(t.foreground).child(s?.value ?? "–"))
-      .child(div().text_size(10.5).text_color(t.dim).child(s?.delta ?? ""));
+      .child(div().font_semibold().text_color(t.foreground).child(value))
+      .child(div().text_size(10.5).text_color(t.dim).child(before));
+  }
+  /** One bar per day, today's in the accent colour, each under its spend. */
+  week(t, days) {
+    const top = Math.max(...days.map((d) => d.spend)), slot = BAR / days.length, H = 34;
+    return h_flex().items_end().children(days.map((d, i) => {
+      const today = i === days.length - 1;
+      const bar = top > 0 ? Math.max(d.spend > 0 ? 2 : 0, (H * d.spend) / top) : 0;
+      return v_flex().w(slot).flex_none().items_center().gap(3)
+        .child(div().text_size(10).text_color(today ? t.foreground : t.dim).child(d.spend >= 100 ? `$${Math.round(d.spend)}` : d.spend > 0 ? `$${d.spend.toFixed(d.spend < 10 ? 2 : 1)}` : "–"))
+        .child(div().h(H).flex().items_end().child(div().w(slot - 14).h(bar).rounded(2).bg(today ? t.accent : t.raised)))
+        .child(div().text_size(10).text_color(today ? t.foreground : t.dim).child(DAYS[new Date(`${d.date}T00:00:00Z`).getUTCDay()]));
+    }));
   }
   inco(t, r) {
     const head = [mark(t, "inco", 16), div().font_semibold().text_color(t.foreground).child("Inco"), this.pill(t, "prepaid credit"), div().flex_1(),
       div().text_size(11).text_color(t.dim).child(`read ${ago(r.at)}`)];
-    const u = r.usage, body = [];
-    const top = [r.autoRecharge ? `auto-recharge ${r.autoRecharge.toLowerCase()}` : null, r.purchase ? `last top-up ${r.purchase.amount} on ${day(r.purchase.date) ?? r.purchase.date}` : null].filter(Boolean).join("  ·  ");
+    const today = r.days.at(-1), before = r.days.at(-2), body = [];
+    const total = r.days.reduce((sum, d) => sum + d.spend, 0), pace = total / r.days.length;
+    const hit = (d) => d.input > 0 ? pct((d.cached / d.input) * 100) : "–";
     body.push(v_flex().gap(4)
-      .child(h_flex().items_center().child(div().text_color(t.foreground).child("Credit balance")).child(div().flex_1()).child(div().text_size(15).font_semibold().text_color(t.foreground).child(r.balance)))
-      .when(Boolean(top), (el) => el.child(div().text_size(11).text_color(t.dim).child(top))));
-    if (r.month.spent) body.push(v_flex().gap(4)
-      .child(h_flex().items_center().gap(8).child(div().text_color(t.foreground).child("This month")).child(div().flex_1())
-        .child(div().text_size(11).text_color(t.dim).child(r.month.limit ?? "")).child(div().font_semibold().text_color(t.foreground).child(r.month.spent)))
-      .when(Boolean(r.month.resets), (el) => el.child(div().text_size(11).text_color(t.dim).child(r.month.resets))));
+      .child(h_flex().items_center().child(div().text_color(t.foreground).child("Credit left")).child(div().flex_1()).child(div().text_size(15).font_semibold().text_color(t.foreground).child(money(r.balance))))
+      .when(pace > 0, (el) => el.child(div().text_size(11).text_color(t.dim).child(`about ${span((r.balance / pace) * 86_400_000)} at ${money(pace)} a day, the pace of the last ${r.days.length} days`))));
     body.push(div().h(1).bg(t.border));
     body.push(v_flex().gap(8)
-      .child(h_flex().text_size(11).text_color(t.dim).child(u.range ?? "Selected range").child(div().flex_1())
-        .child([u.spend.previous ? `before: ${u.spend.previous}` : null, u.cacheHit ? `cache hit ${u.cacheHit}` : null].filter(Boolean).join("  ·  ")))
-      .child(h_flex().gap(8).child(this.stat(t, "Spend", u.spend)).child(this.stat(t, "Requests", u.requests)).child(this.stat(t, "Input", u.input)).child(this.stat(t, "Output", u.output))));
-    if (u.models.length) body.push(v_flex().gap(6).children(u.models.map((m) => h_flex().items_center().gap(8)
+      .child(h_flex().text_size(11).text_color(t.dim).child("Today").child(div().flex_1()).child("below each: yesterday"))
+      .child(h_flex().gap(8)
+        .child(this.stat(t, "Spend", money(today.spend), money(before.spend)))
+        .child(this.stat(t, "Requests", count(today.requests), count(before.requests)))
+        .child(this.stat(t, "Tokens", count(today.input + today.output), count(before.input + before.output)))
+        .child(this.stat(t, "From cache", hit(today), hit(before)))));
+    if (today.models.length) body.push(v_flex().gap(6).children(today.models.map((m) => h_flex().items_center().gap(8)
       .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(m.name))
-      .child(div().text_size(11).text_color(t.dim).child(m.share))
-      .child(div().w(64).flex_none().flex().justify_end().text_color(t.foreground).child(m.spend)))));
-    if (r.busiest) body.push(v_flex().gap(5)
-      .child(this.meter(t, "Busiest minute, 24h", r.busiest.share, `${r.busiest.used} / ${r.busiest.limit}`))
-      .child(div().text_size(11).text_color(t.dim).child(`${r.busiest.model}  ·  ${r.busiest.metric.toLowerCase()} per minute`)));
+      .child(div().text_size(11).text_color(t.dim).child(`${count(m.requests)} req`))
+      .child(div().w(56).flex_none().flex().justify_end().text_color(t.foreground).child(money(m.spend))))));
+    body.push(div().h(1).bg(t.border));
+    body.push(v_flex().gap(8)
+      .child(h_flex().text_size(11).text_color(t.dim).child(`Last ${r.days.length} days`).child(div().flex_1()).child(`${money(total)} in all`))
+      .child(this.week(t, r.days)));
+    body.push(div().text_size(10.5).text_color(t.dim).child(`Days are counted in UTC, as Inco bills them: today began at ${clock(Date.parse(`${today.date}T00:00:00Z`))}.`));
     return this.card(t, "inco", head, body);
   }
   signedOut(t) {

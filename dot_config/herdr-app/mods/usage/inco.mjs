@@ -5,7 +5,8 @@
 //   node inco.mjs login    signs in again in the agent's browser and asks for the emailed code
 //   node inco.mjs share    puts this Mac's session in Infisical, for the user's other machines
 //
-// Inco publishes no usage or balance API, so the console's own pages are read with the session a sign-in left.
+// Inco publishes no usage or balance API, so the console's own billing page and its usage export (the CSV behind
+// "Export CSV") are read with the session a sign-in left.
 // The console is a Clerk-protected app: a request with only the long-lived client cookie is answered by a redirect
 // chain (Clerk's handshake) that hands out a fresh short session, so the chain is followed with the cookies each hop
 // gives back.
@@ -21,7 +22,8 @@
 //   { state: "signed-out" }       neither this Mac nor Infisical holds a session the console accepts
 //   exit 1, the cause on stderr   anything else: network, a page that no longer has what is read here
 //
-// Every figure is kept as the console prints it ("$35.14", "3.0B"): the page gives no finer number.
+// The reading holds the credit balance and one entry per UTC day, oldest first, today last: the export counts by
+// UTC day, and a day without a row in it had no request.
 import { execFile, spawn } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -125,7 +127,7 @@ function withResponseCookies(jar, host, setCookies) {
 	return next
 }
 
-/** One console page as the signed-in account: its HTML and the jar after the walk, or null when signed out. */
+/** One console page or file as the signed-in account: its body (`html`) and the jar after the walk, or null when signed out. */
 async function page(path, jar) {
 	let url = `${ORIGIN}${path}`
 	for (let hop = 0; hop < MAX_HOPS; hop++) {
@@ -157,86 +159,65 @@ function lines(html) {
 }
 
 const MONEY = /^\$[\d,]+(\.\d+)?$/
-const COUNT = /^[\d,.]+[KMB]?$/
-const DELTA = /^[+-][\d.]+%$/
-const number = (text) => Number(text.replace(/[$,]/g, '').replace(/[KMB]$/, '')) * ({ K: 1e3, M: 1e6, B: 1e9 }[text.at(-1)] ?? 1)
+const DAYS = 7
+const EXPORT = `/api/usage/export?days=${DAYS}`
+const COLUMNS = 'date,model,api_key_id,api_key_name,requests,prompt_tokens,cached_tokens,completion_tokens,cost_usd'
 
-/** A stat tile: its label, an optional change against the previous range, then its value. */
-function tile(text, label, value) {
-	for (let i = text.indexOf(label); i >= 0; i = text.indexOf(label, i + 1)) {
-		const delta = DELTA.test(text[i + 1] ?? '') ? text[i + 1] : null
-		const shown = text[i + (delta ? 2 : 1)]
-		if (shown && value.test(shown)) return { value: shown, delta }
+/** One CSV row's fields; a quoted field may hold commas and doubled quotes. */
+function fields(row) {
+	const out = []
+	for (const match of row.matchAll(/("(?:[^"]|"")*"|[^,]*)(,|$)/g)) {
+		out.push(match[1].startsWith('"') ? match[1].slice(1, -1).replaceAll('""', '"') : match[1])
+		if (match[2] === '') break
 	}
-	return null
-}
-const after = (text, label, value) => {
-	const shown = text[text.indexOf(label) + 1]
-	return text.includes(label) && shown && value.test(shown) ? shown : null
+	return out
 }
 
-function usage(text) {
-	const spend = tile(text, 'Spend', MONEY)
-	if (!spend) throw new Error('the Usage page no longer shows a Spend tile where it is read')
-	const range = text[text.indexOf('Range') + 1]
-	const previous = text.find((line) => /^Previous .*: \$/.test(line))?.split(': ')[1] ?? null
-	const models = []
-	for (let i = text.indexOf('By model'); i >= 0 && i < text.length - 3; i++) {
-		if (MONEY.test(text[i + 1]) && text[i + 2] === '·' && /%$/.test(text[i + 3])) models.push({ name: text[i], spend: text[i + 1], share: text[i + 3] })
+/** The export as one entry per UTC day, the last DAYS days ending today, each with its models by spend. */
+function daily(csv) {
+	const [header, ...rows] = csv.trim().split(/\r?\n/)
+	if (header !== COLUMNS) throw new Error(`the usage export no longer has the columns read here: ${header.slice(0, 120)}`)
+	const days = new Map()
+	const today = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`)
+	for (let back = DAYS - 1; back >= 0; back--) {
+		const date = new Date(today - back * 86_400_000).toISOString().slice(0, 10)
+		days.set(date, { date, spend: 0, requests: 0, input: 0, cached: 0, output: 0, models: [] })
 	}
-	return {
-		range: text.includes('Range') ? range : null,
-		spend: { ...spend, previous },
-		requests: tile(text, 'Requests', COUNT),
-		input: tile(text, 'Input tokens', COUNT),
-		output: tile(text, 'Output tokens', COUNT),
-		cacheHit: after(text, 'Cache hit rate', /^\d+%$/),
-		models,
+	for (const row of rows) {
+		const [date, model, , , requests, input, cached, output, cost] = fields(row)
+		const figures = [requests, input, cached, output, cost].map(Number)
+		if (figures.some(Number.isNaN)) throw new Error(`the usage export has a row that is not figures: ${date} ${model}`)
+		const day = days.get(date)
+		if (!day) continue
+		day.requests += figures[0]
+		day.input += figures[1]
+		day.cached += figures[2]
+		day.output += figures[3]
+		day.spend += figures[4]
+		const known = day.models.find((entry) => entry.name === model)
+		if (known) {
+			known.requests += figures[0]
+			known.spend += figures[4]
+		} else day.models.push({ name: model, requests: figures[0], spend: figures[4] })
 	}
-}
-
-function limits(text) {
-	const at = text.indexOf('Monthly spend limit')
-	if (at < 0) throw new Error('the Limits page no longer shows the monthly spend limit where it is read')
-	const window = text.slice(at, at + 12)
-	const spent = window.find((line) => MONEY.test(line)) ?? null
-	// "spent · no limit", or the limit's own amount.
-	const limit = window.find((line) => /^spent · /.test(line))?.slice('spent · '.length) ?? null
-	const resets = window.find((line) => /^Resets /.test(line)) ?? null
-	// The per-minute limits: "<busiest> / <limit>" under a metric's name, within a model and a tier.
-	const METRICS = ['Requests', 'Input tokens', 'Output tokens']
-	let busiest = null
-	let model = null
-	const start = text.indexOf('Rate limits')
-	for (let i = start; i >= 0 && i < text.length - 3; i++) {
-		if (/^[a-z0-9][a-z0-9.-]*$/.test(text[i]) && text[i].includes('-')) model = text[i - 1]
-		if (!METRICS.includes(text[i]) || text[i + 2] !== '/' || !COUNT.test(text[i + 1]) || !COUNT.test(text[i + 3])) continue
-		const share = number(text[i + 3]) > 0 ? (number(text[i + 1]) / number(text[i + 3])) * 100 : 0
-		if (model && (!busiest || share > busiest.share)) busiest = { model, metric: text[i], used: text[i + 1], limit: text[i + 3], share }
-	}
-	return { month: { spent, limit, resets }, busiest }
+	for (const day of days.values()) day.models.sort((a, b) => b.spend - a.spend)
+	return [...days.values()]
 }
 
 function billing(text) {
-	const balance = after(text, 'Credit balance', MONEY)
-	if (!balance) throw new Error('the Billing page no longer shows the credit balance where it is read')
-	const recharge = text[text.indexOf('Auto-recharge') + 1]
-	const history = text.indexOf('Invoice history')
-	let purchase = null
-	for (let i = history; i >= 0 && i < text.length - 3 && !purchase; i++) {
-		if (/^\d{4}-\d{2}-\d{2}$/.test(text[i]) && /^[+-]\$/.test(text[i + 3])) purchase = { date: text[i], type: text[i + 1], amount: text[i + 3] }
-	}
-	return { balance, autoRecharge: text.includes('Auto-recharge') ? recharge.split('.')[0] : null, purchase }
+	const shown = text[text.indexOf('Credit balance') + 1]
+	if (!text.includes('Credit balance') || !shown || !MONEY.test(shown)) throw new Error('the Billing page no longer shows the credit balance where it is read')
+	return { balance: Number(shown.replace(/[$,]/g, '')) }
 }
 
 /** The console's pages read with a jar, and the jar after the walks; null when the console refuses the jar. */
 async function pagesWith(jar) {
 	const pages = {}
-	for (const path of ['/usage', '/limits', '/billing']) {
+	for (const path of ['/billing', EXPORT]) {
 		const got = await page(path, jar)
 		if (!got) return null
 		jar = got.jar
-		pages[path] = lines(got.html)
+		pages[path] = got.html
 	}
 	return { pages, jar }
 }
@@ -261,7 +242,7 @@ async function read() {
 		console.error('inco: this Mac took the session kept in Infisical')
 	}
 	const { pages } = got
-	return { state: 'ready', ...billing(pages['/billing']), ...limits(pages['/limits']), usage: usage(pages['/usage']) }
+	return { state: 'ready', ...billing(lines(pages['/billing'])), days: daily(pages[EXPORT]) }
 }
 
 /** Puts this Mac's session in Infisical, where the user's other machines take it. */

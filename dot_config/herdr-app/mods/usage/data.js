@@ -11,9 +11,10 @@
 // read by inco.mjs (its header says how).
 import { exec, readTextFile, home, appHome, shared, setShared } from "herdr";
 
-export const SNAPSHOT = "usage.snapshot";
+// Shared state outlives the mod's code: the name changes with the shape of a reading, so an older one is never drawn.
+export const SNAPSHOT = "usage.snapshot.daily";
 export const POLL_MS = 60_000;
-// The console is three page loads: read it less often than magpie, which answers from memory.
+// The console is two requests through its sign-in: read it less often than magpie, which answers from memory.
 const INCO_MS = 5 * 60_000;
 // Antigravity's reading is kept this long between a person's refreshes: each one is a question to Google.
 const AGY_MS = 60 * 60_000;
