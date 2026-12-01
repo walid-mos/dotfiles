@@ -76,7 +76,8 @@ async function readAgy() {
   for (const line of run.stdout.split("\n")) {
     const [group, name, left, at] = line.split("\t");
     const remaining = /^(\d+(?:\.\d+)?)%$/.exec(left ?? "");
-    if (!remaining) continue;
+    // The Claude and GPT limits are left out: the user reads Antigravity for its Gemini models only.
+    if (!remaining || !/^Gemini/.test(group)) continue;
     const window = { name: `${group} · ${name.replace(/ Limit Remaining$/, "").toLowerCase()}`, remaining: Number(remaining[1]), used: 100 - Number(remaining[1]) };
     if (Date.parse(at) > 0) window.resetsAt = at;
     windows.push(window);
