@@ -23,7 +23,7 @@
 //
 // Every figure is kept as the console prints it ("$35.14", "3.0B"): the page gives no finer number.
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
@@ -277,10 +277,12 @@ async function publish() {
 async function login() {
 	const tests = join(E2E_ROOT, 'tests/inco')
 	mkdirSync(tests, { recursive: true })
-	// e2e only runs tests inside its project root, and a test resolves `e2e` from its own directory.
-	for (const [link, target] of [[join(tests, 'login.e2e.ts'), join(HERE, 'inco-login.e2e.ts')], [join(tests, 'node_modules'), TOOLING]]) {
-		if (!existsSync(link)) symlinkSync(target, link)
-	}
+	// e2e only runs tests inside its project root, and does not collect a test that is a symbolic link: the test is
+	// copied there at each sign-in. It resolves `e2e` from its own directory, hence the link to the tooling.
+	const test = join(tests, 'login.e2e.ts')
+	rmSync(test, { force: true })
+	copyFileSync(join(HERE, 'inco-login.e2e.ts'), test)
+	if (!existsSync(join(tests, 'node_modules'))) symlinkSync(TOOLING, join(tests, 'node_modules'))
 	const private_ = mkdtempSync(join(tmpdir(), 'inco-login-'))
 	const codeFile = join(private_, 'code')
 	const prompt = createInterface({ input: process.stdin, output: process.stdout })

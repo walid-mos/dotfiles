@@ -53,7 +53,8 @@ test('sign in to the Inco console and keep the session', { timeout: CODE_WAIT_MS
 		await screen.getByRole('textbox', 'Enter verification code').pressSequentially(await codeTyped(), { delay: 60 })
 	}
 	// The console's own page proves the sign-in before anything is kept.
-	await screen.getByText('Credit balance').waitFor({ timeout: 45_000 })
+	// The label is on the page twice once signed in; either one proves it.
+	await screen.getByText('Credit balance').nth(0).waitFor({ timeout: 45_000 })
 	const cookies = await browser.cookies()
 	const jar = cookies
 		.filter((cookie) => /(^|\.)inco\.ai$/.test(cookie.domain) && /^__(client|session|refresh)/.test(cookie.name))
