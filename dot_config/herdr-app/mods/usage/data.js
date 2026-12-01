@@ -5,6 +5,8 @@
 //   { state: "failed", cause: string } it did not, and `cause` is what it (or the machine) said
 //   { state: "signed-out" }            Inco only: no console session is kept, a sign-in is needed
 // A snapshot holds one reading per source and the time it was taken. No snapshot yet means loading.
+// magpie serves Antigravity but refuses to read its usage (asking Google every few minutes puts the account at
+// risk), so agy itself is asked, rarely, on the magpie host where the account is signed in.
 // magpie knows nothing of the Inco account but what its key spent, so Inco's own figures come from its console,
 // read by inco.mjs (its header says how).
 import { exec, readTextFile, home, appHome, shared, setShared } from "herdr";
@@ -13,6 +15,11 @@ export const SNAPSHOT = "usage.snapshot";
 export const POLL_MS = 60_000;
 // The console is three page loads: read it less often than magpie, which answers from memory.
 const INCO_MS = 5 * 60_000;
+// Antigravity's reading is kept this long between a person's refreshes: each one is a question to Google.
+const AGY_MS = 60 * 60_000;
+// What a person typing /usage at agy's prompt gets, in the home magpie's agy-tui plugin gave the account.
+const AGY_REMOTE = `runuser -u magpie -- sh -c 'set -- /home/magpie/.local/state/magpie-agy-tui/accounts/*; [ -d "$1" ] && [ $# -eq 1 ] || { echo "magpie holds $# Antigravity accounts where one is expected" >&2; exit 2; }; cd /tmp && HOME=$1 exec /home/magpie/.local/bin/agy --print-timeout 45s -p /usage'`;
+const AGY = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "magpie", AGY_REMOTE];
 export const incoScript = () => `${appHome()}/mods/usage/inco.mjs`;
 
 // The key Pi already uses for this gateway: `pi-magpie-key` puts it in the login Keychain.
@@ -61,6 +68,24 @@ async function readInco() {
   return { ...JSON.parse(run.stdout), at: Date.now() };
 }
 
+/** agy prints one line per limit: group, "<Window> Limit Remaining", percent left, reset time (1970 when none). */
+async function readAgy() {
+  const run = await exec("ssh", AGY, { timeout: 70_000 });
+  if (run.code !== 0) throw new Error(run.stderr.trim() || run.stdout.trim() || `agy's /usage exited with ${run.code}`);
+  const windows = [];
+  for (const line of run.stdout.split("\n")) {
+    const [group, name, left, at] = line.split("\t");
+    const remaining = /^(\d+(?:\.\d+)?)%$/.exec(left ?? "");
+    if (!remaining) continue;
+    const window = { name: `${group} · ${name.replace(/ Limit Remaining$/, "").toLowerCase()}`, remaining: Number(remaining[1]), used: 100 - Number(remaining[1]) };
+    if (Date.parse(at) > 0) window.resetsAt = at;
+    windows.push(window);
+  }
+  if (windows.length === 0) throw new Error(`agy's /usage gave no limit: ${run.stdout.trim().split("\n")[0] || "empty answer"}`);
+  const at = Date.now();
+  return { state: "ready", at, entry: { provider: "antigravity", name: "Antigravity", windows, readAt: new Date(at).toISOString() } };
+}
+
 /** Reads every source and publishes the snapshot to every copy.
  *  `fresh` makes magpie ask the vendors now, which takes seconds: for a person's click, not a poll.
  *  No in-flight read is shared between callers: the app drops a view's task when the view closes, and a read kept
@@ -73,16 +98,20 @@ export async function refresh({ fresh = false } = {}) {
   } catch (e) {
     quotas = limit = failed(e);
   }
-  const last = snapshot()?.inco;
-  const inco = !fresh && last?.state === "ready" && Date.now() - last.at < INCO_MS ? last : await readInco().catch(failed);
-  for (const r of new Set([quotas, limit, inco])) if (r.state === "failed") console.log(`usage: ${r.cause}`);
-  setShared(SNAPSHOT, { at: Date.now(), quotas, limit, inco });
+  const last = snapshot();
+  const kept = (r, ms) => !fresh && r?.state === "ready" && Date.now() - r.at < ms;
+  const [inco, agy] = await Promise.all([
+    kept(last?.inco, INCO_MS) ? last.inco : readInco().catch(failed),
+    kept(last?.agy, AGY_MS) ? last.agy : readAgy().catch(failed),
+  ]);
+  for (const r of new Set([quotas, limit, inco, agy])) if (r.state === "failed") console.log(`usage: ${r.cause}`);
+  setShared(SNAPSHOT, { at: Date.now(), quotas, limit, inco, agy });
 }
 
 export const snapshot = () => shared(SNAPSHOT) ?? null;
 
-/** Accounts grouped by provider, the user's four first, in the order magpie gave otherwise. */
-const ORDER = ["claude", "codex", "gemini", "inco"];
+/** Accounts grouped by provider, the user's own first, in the order magpie gave otherwise. */
+const ORDER = ["claude", "codex", "gemini", "antigravity", "inco"];
 export function providers(entries) {
   const groups = new Map();
   for (const e of entries) {
