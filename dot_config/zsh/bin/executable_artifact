@@ -46,9 +46,10 @@ def validate_slug(label: str, value: str) -> str:
     return value
 
 
-def resolve_scope() -> str:
+def resolve_scope(directory: Path) -> str:
     proc = subprocess.run(
         ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        cwd=directory,
         capture_output=True,
         text=True,
     )
@@ -107,7 +108,10 @@ class RefExtractor(HTMLParser):
 
 
 def collect_html_bundle(html_file: Path) -> tuple[list[tuple[str, Path]], str]:
-    root_html = html_file.resolve()
+    root_html = html_file.parent.resolve() / html_file.name
+    root = root_html.parent
+    if not root_html.resolve().is_relative_to(root):
+        die(f"HTML file points outside its folder: {html_file}")
     files: set[Path] = {root_html}
     queue: deque[Path] = deque([root_html])
     parsed: set[Path] = set()
@@ -133,7 +137,9 @@ def collect_html_bundle(html_file: Path) -> tuple[list[tuple[str, Path]], str]:
             rel = unquote(split.path)
             if not rel:
                 continue
-            candidate = (current.parent / rel).resolve()
+            candidate = Path(os.path.abspath(current.parent / rel))
+            if not candidate.is_relative_to(root) or not candidate.resolve().is_relative_to(root):
+                die(f"HTML reference points outside {root}: {raw!r} (from {current.name})")
             if candidate.is_file():
                 if candidate not in files:
                     files.add(candidate)
@@ -145,11 +151,8 @@ def collect_html_bundle(html_file: Path) -> tuple[list[tuple[str, Path]], str]:
                     file=sys.stderr,
                 )
 
-    common_root = Path(os.path.commonpath([str(p.parent) for p in files]))
-    entries = [(p.relative_to(common_root).as_posix(), p) for p in sorted(files)]
-    rel_html = root_html.relative_to(common_root)
-    url_suffix = "/".join(quote(part) for part in rel_html.parts)
-    return entries, url_suffix
+    entries = [(p.relative_to(root).as_posix(), p) for p in sorted(files)]
+    return entries, quote(root_html.name)
 
 
 def collect_directory(directory: Path) -> tuple[list[tuple[str, Path]], str]:
@@ -157,12 +160,12 @@ def collect_directory(directory: Path) -> tuple[list[tuple[str, Path]], str]:
     entries: list[tuple[str, Path]] = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames.sort()
-        for fname in sorted(filenames):
-            fpath = Path(dirpath) / fname
-            if fpath.is_symlink() and not fpath.exists():
-                die(f"broken symlink in directory: {fpath}")
-            if fpath.is_file():
-                entries.append((fpath.relative_to(root).as_posix(), fpath.resolve()))
+        for name in dirnames + sorted(filenames):
+            item = Path(dirpath) / name
+            if item.is_symlink():
+                die(f"symlink in publication directory: {item}")
+            if item.is_file():
+                entries.append((item.relative_to(root).as_posix(), item))
     if not entries:
         die(f"directory contains no files: {directory}")
     return entries, ""
@@ -173,10 +176,6 @@ def publish(name: str, target_arg: str) -> None:
     target = Path(target_arg)
     if not target.exists():
         die(f"path does not exist: {target_arg}")
-
-    scope = resolve_scope()
-    suffix = get_tailnet_suffix()
-    version = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
     if target.is_dir():
         entries, url_suffix = collect_directory(target)
@@ -190,6 +189,9 @@ def publish(name: str, target_arg: str) -> None:
     else:
         die(f"not a regular file or directory: {target_arg}")
 
+    scope = resolve_scope(target if target.is_dir() else target.parent)
+    suffix = get_tailnet_suffix()
+    version = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     proc = subprocess.Popen(
         ["ssh", "-o", "BatchMode=yes", SSH_HOST, f"publish {scope} {name} {version}"],
         stdin=subprocess.PIPE,
