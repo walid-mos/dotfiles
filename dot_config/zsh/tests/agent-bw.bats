@@ -25,7 +25,7 @@ setup() {
   printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$FAKE_BW/jq-args"\nexec "$REAL_JQ" "$@"\n' > "$BIN/jq"
   chmod +x "$BIN/agent-bw" "$BIN/bw" "$BIN/infisical" "$BIN/jq"
   printf 'INFISICAL_DOMAIN=https://infisical.example.test\nINFISICAL_CORE_ID=core-id-fixture\n' > "$HOME/.config/infisical/core.env"
-  printf 'https://vault.bitwarden.eu' > "$FAKE_BW/server"
+  printf 'https://vaultwarden.tail4df91e.ts.net' > "$FAKE_BW/server"
   echo locked > "$FAKE_BW/status"
   : > "$FAKE_BW/calls"
   echo '[{"object":"organization","id":"org-agents","name":"Agents"},{"object":"organization","id":"org-other","name":"Other"}]' > "$FAKE_BW/orgs.json"
@@ -93,12 +93,22 @@ no_secret_in() { local s; for s in "${SECRETS[@]}"; do [[ "$1" != *"$s"* ]] || {
   calls | grep -qx 'unlock --passwordenv BW_PASSWORD --raw'
 }
 
-@test "logged out: it logs in with the API key, after setting the EU server when another is set" {
+@test "logged out: it logs in with the API key, after setting the Vaultwarden server when another is set" {
   echo unauthenticated > "$FAKE_BW/status"
   printf 'https://bitwarden.com' > "$FAKE_BW/server"
   run agent-bw list
   [ "$status" -eq 0 ]
-  [ "$(calls | grep -E '^(config server https://vault.bitwarden.eu|login --apikey)$')" = "config server https://vault.bitwarden.eu
+  ! calls | grep -qx logout
+  [ "$(calls | grep -E '^(config server https://vaultwarden.tail4df91e.ts.net|login --apikey)$')" = "config server https://vaultwarden.tail4df91e.ts.net
+login --apikey" ]
+}
+
+@test "logged in on another server: it logs out, sets the server and logs in again" {
+  printf 'https://vault.bitwarden.eu' > "$FAKE_BW/server"
+  run agent-bw list
+  [ "$status" -eq 0 ]
+  [ "$(calls | grep -E '^(logout|config server https://vaultwarden.tail4df91e.ts.net|login --apikey)$')" = "logout
+config server https://vaultwarden.tail4df91e.ts.net
 login --apikey" ]
 }
 

@@ -22,7 +22,10 @@ put_items() { cat >"$F/items.new" && mv "$F/items.new" "$F/items.json"; }
 
 case "$1" in
 config)
-	if [ $# -eq 2 ]; then cat "$F/server"; else printf '%s' "$3" >"$F/server"; echo "Saved setting \`config\`."; fi ;;
+	# Like the real bw, the server changes only when logged out.
+	if [ $# -eq 2 ]; then cat "$F/server"
+	elif [ "$(cat "$F/status")" != unauthenticated ]; then echo "Logout required before server config update." >&2; exit 1
+	else printf '%s' "$3" >"$F/server"; echo "Saved setting \`config\`."; fi ;;
 status)
 	jq -cn --arg s "$(cat "$F/status")" --arg u "$(cat "$F/server")" '{serverUrl: $u, status: $s}' ;;
 login)

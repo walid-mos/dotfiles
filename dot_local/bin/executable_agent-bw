@@ -24,8 +24,8 @@
 #
 # Bitwarden: one fixed data directory (STATE), never a temporary one and never deleted, because Bitwarden takes each
 # new directory for a new device and emails the user at its login. The script logs in only when logged out, and at
-# exit locks, never logs out. The server is SERVER: the agent's account is on Bitwarden's EU server, and the default
-# server refuses its key.
+# exit locks, and logs out only to move to SERVER, the user's Vaultwarden on the tailnet: bw changes its server only
+# when logged out.
 #
 # Secrets: the three credentials (core:/tools/bitwarden) exist only in the environment of the `infisical run` child,
 # the session key only in this script's environment. A password goes through pipes and file descriptors, never an
@@ -35,7 +35,7 @@
 # Needs: infisical (logged in as the user), bw, jq.
 set -euo pipefail
 
-SERVER=https://vault.bitwarden.eu
+SERVER=https://vaultwarden.tail4df91e.ts.net
 ORGANIZATION=Agents
 COLLECTION="Agents Vault"
 STATE=$HOME/.local/state/agent-bw
@@ -82,7 +82,12 @@ command=$1
 export BITWARDENCLI_APPDATA_DIR=$STATE
 mkdir -p "$STATE"
 chmod 700 "$STATE"
-[ "$(bw config server)" = "$SERVER" ] || bw config server "$SERVER" >/dev/null || fail "bw could not set the server $SERVER"
+if [ "$(bw config server)" != "$SERVER" ]; then
+	if [ "$(bw status | jq -r .status)" != unauthenticated ]; then
+		bw logout >/dev/null || fail "bw could not log out of $(bw config server) to move to $SERVER"
+	fi
+	bw config server "$SERVER" >/dev/null || fail "bw could not set the server $SERVER"
+fi
 status=$(bw status | jq -r .status) || fail "bw status failed"
 case $status in
 unauthenticated) bw login --apikey >/dev/null || fail "bw login with the API key failed (server $SERVER)" ;;
