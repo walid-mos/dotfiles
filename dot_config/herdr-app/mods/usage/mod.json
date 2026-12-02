@@ -1,1 +1,1 @@
-{ "place": "none", "overlay": { "width": 384, "height": 720 }, "palette": [{ "title": "Subscription usage", "command": "mod.open", "args": { "name": "usage" }, "words": "quota claude codex gemini inco magpie limits" }] }
+{ "place": "none", "overlay": { "width": 384, "height": 720 }, "palette": [{ "title": "Subscription usage", "command": "mod.open", "args": { "name": "usage" }, "words": "quota claude codex gemini inco jev typesafe magpie limits" }] }

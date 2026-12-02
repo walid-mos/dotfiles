@@ -9,6 +9,8 @@
 // risk), so agy itself is asked, rarely, on the magpie host where the account is signed in.
 // magpie knows nothing of the Inco account but what its key spent, so Inco's own figures come from its console,
 // read by inco.mjs (its header says how).
+// TypeSafe publishes no balance and its console turns away any client but a browser, so Jev's card shows what magpie
+// counted of the calls it sent there, from every gateway key, read on the magpie host like agy.
 import { exec, readTextFile, home, appHome, shared, setShared } from "herdr";
 
 // Shared state outlives the mod's code: the name changes with the shape of a reading, so an older one is never drawn.
@@ -21,6 +23,14 @@ const AGY_MS = 60 * 60_000;
 // What a person typing /usage at agy's prompt gets, in the home magpie's agy-tui plugin gave the account.
 const AGY_REMOTE = `runuser -u magpie -- sh -c 'set -- /home/magpie/.local/state/magpie-agy-tui/accounts/*; [ -d "$1" ] && [ $# -eq 1 ] || { echo "magpie holds $# Antigravity accounts where one is expected" >&2; exit 2; }; cd /tmp && HOME=$1 exec /home/magpie/.local/bin/agy --print-timeout 45s -p /usage'`;
 const AGY = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "magpie", AGY_REMOTE];
+// magpie prints every request of the last 30 days to count Jev's: read it less often than the quotas.
+const JEV_MS = 5 * 60_000;
+// awk sums Jev's calls, input tokens (the ones TypeSafe bills) and cost since each cutoff, on the host, so three lines
+// come back instead of the whole CSV.
+const JEV_AWK = `BEGIN { cut[0] = c0; cut[1] = c1; cut[2] = c2 }
+NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i; if (!c["time"] || !c["provider"] || !c["input_tokens"] || !c["cost_usd"]) { print "magpie usage --csv no longer has the columns time, provider, input_tokens and cost_usd" > "/dev/stderr"; bad = 1; exit } next }
+$c["provider"] == "typesafe" { for (b = 0; b < 3; b++) if ($c["time"] >= cut[b]) { n[b]++; tok[b] += $c["input_tokens"]; usd[b] += $c["cost_usd"] } }
+END { if (bad) exit 3; if (NR == 0) { print "magpie usage --csv printed nothing" > "/dev/stderr"; exit 3 } for (b = 0; b < 3; b++) printf "%d\\t%d\\t%.6f\\n", n[b], tok[b], usd[b] }`;
 export const incoScript = () => `${appHome()}/mods/usage/inco.mjs`;
 
 // The key Pi already uses for this gateway: `pi-magpie-key` puts it in the login Keychain.
@@ -88,6 +98,19 @@ async function readAgy() {
   return { state: "ready", at, entry: { provider: "antigravity", name: "Antigravity", windows, readAt: new Date(at).toISOString() } };
 }
 
+/** Jev's calls since this Mac's midnight, over 7 days and over 30 days, as magpie counted them. */
+async function readJev() {
+  const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"); // the CSV's own form, which sorts as text
+  const now = Date.now(), midnight = new Date(now).setHours(0, 0, 0, 0);
+  const spans = [["Today", midnight], ["Last 7 days", now - 7 * 86_400_000], ["Last 30 days", now - 30 * 86_400_000]];
+  const remote = `set -o pipefail; cd /tmp && HOME=/home/magpie runuser -u magpie -- /home/magpie/.local/bin/magpie usage --csv --days 30 | awk -F, ${spans.map(([, at], i) => `-v c${i}=${iso(at)}`).join(" ")} '${JEV_AWK}'`;
+  const run = await exec("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "magpie", remote], { timeout: 60_000 });
+  if (run.code !== 0) throw new Error(run.stderr.trim() || `magpie usage exited with ${run.code}`);
+  const rows = run.stdout.trim().split("\n").map((line) => line.split("\t").map(Number));
+  if (rows.length !== spans.length || rows.some((r) => r.length !== 3 || r.some(Number.isNaN))) throw new Error(`magpie usage was not counted: ${run.stdout.trim().slice(0, 120)}`);
+  return { state: "ready", at: now, spans: spans.map(([name], i) => ({ name, calls: rows[i][0], tokens: rows[i][1], cost: rows[i][2] })) };
+}
+
 /** Reads every source and publishes the snapshot to every copy.
  *  `fresh` makes magpie ask the vendors now, which takes seconds: for a person's click, not a poll.
  *  No in-flight read is shared between callers: the app drops a view's task when the view closes, and a read kept
@@ -102,12 +125,13 @@ export async function refresh({ fresh = false } = {}) {
   }
   const last = snapshot();
   const kept = (r, ms) => !fresh && r?.state === "ready" && Date.now() - r.at < ms;
-  const [inco, agy] = await Promise.all([
+  const [inco, agy, jev] = await Promise.all([
     kept(last?.inco, INCO_MS) ? last.inco : readInco().catch(failed),
     kept(last?.agy, AGY_MS) ? last.agy : readAgy().catch(failed),
+    kept(last?.jev, JEV_MS) ? last.jev : readJev().catch(failed),
   ]);
-  for (const r of new Set([quotas, limit, inco, agy])) if (r.state === "failed") console.log(`usage: ${r.cause}`);
-  setShared(SNAPSHOT, { at: Date.now(), quotas, limit, inco, agy });
+  for (const r of new Set([quotas, limit, inco, agy, jev])) if (r.state === "failed") console.log(`usage: ${r.cause}`);
+  setShared(SNAPSHOT, { at: Date.now(), quotas, limit, inco, agy, jev });
 }
 
 export const snapshot = () => shared(SNAPSHOT) ?? null;

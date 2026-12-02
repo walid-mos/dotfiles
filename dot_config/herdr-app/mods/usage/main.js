@@ -14,6 +14,8 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 const two = (n) => String(n).padStart(2, "0");
 const pct = (n) => `${Math.round(n)}%`;
 const money = (n) => `$${n.toFixed(2)}`;
+// Jev costs fractions of a cent a call: two decimals would show nothing.
+const fine = (n) => n < 1 ? `$${n.toFixed(3)}` : money(n);
 const count = (n) => n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
 const title = (s) => s ? s[0].toUpperCase() + s.slice(1) : s;
 
@@ -75,6 +77,8 @@ function height(snap) {
   else for (const _ of snap.limit.limits) card(62 + 27);
   if (snap.inco?.state === "ready") card(40 + 12 + 84 + snap.inco.days.at(-1).models.length * 24 + 12 + 96 + 44);
   else if (snap.inco) card(60);
+  if (snap.jev?.state === "ready") card(130);
+  else if (snap.jev) card(60);
   return Math.min(MAX_HEIGHT, h);
 }
 
@@ -99,7 +103,7 @@ class Chip extends View {
       if (used !== null) items.push(item(div().text_color(t.dim).child("key"), used));
     }
     if (snap?.inco?.state === "ready") items.push(h_flex().gap(5).items_center().flex_none().child(mark(t, "inco", 13)).child(money(snap.inco.balance)));
-    const broken = snap && [snap.quotas, snap.limit, snap.inco, snap.agy].some((r) => r && r.state !== "ready");
+    const broken = snap && [snap.quotas, snap.limit, snap.inco, snap.agy, snap.jev].some((r) => r && r.state !== "ready");
     return h_flex().size_full().pr(10).items_center().justify_end().bg(t.chrome).border_b(1).border_color(t.border)
       .child(h_flex().id("usage-chip").h(26).px(8).gap(11).items_center().rounded(6).text_size(11.8).text_color(t.muted)
         .hover((s) => s.bg(t.hover))
@@ -244,6 +248,19 @@ class Dropdown extends View {
     body.push(div().text_size(10.5).text_color(t.dim).child(`Days are counted in UTC, as Inco bills them: today began at ${clock(Date.parse(`${today.date}T00:00:00Z`))}.`));
     return this.card(t, "inco", head, body);
   }
+  jev(t, r) {
+    const head = [mark(t, "jev", 16), div().font_semibold().text_color(t.foreground).child("Jev"), this.pill(t, "TypeSafe"), div().flex_1(),
+      div().text_size(11).text_color(t.dim).child(`read ${ago(r.at)}`)];
+    const row = (cells, tone) => h_flex().items_center().gap(8).text_color(tone)
+      .child(div().flex_1().min_w(0).child(cells[0]))
+      .children(cells.slice(1).map((c) => div().w(60).flex_none().flex().justify_end().child(c)));
+    return this.card(t, "jev", head, [
+      v_flex().gap(6)
+        .child(row(["", "calls", "tokens", "cost"], t.dim).text_size(11))
+        .children(r.spans.map((s) => row([s.name, count(s.calls), count(s.tokens), fine(s.cost)], t.foreground))),
+      div().w(BAR).text_size(10.5).text_color(t.dim).child("Counted by magpie from the calls it sent to TypeSafe, every gateway key. Tokens are input tokens, the ones billed. TypeSafe shows no balance outside its console."),
+    ]);
+  }
   signedOut(t) {
     return this.card(t, "inco-out", [mark(t, "inco", 16), div().font_semibold().text_color(t.foreground).child("Inco"), div().flex_1(),
       div().id("inco-sign-in").h(22).px(9).flex().items_center().rounded(6).bg(t.solid).text_color(t.solid_foreground).text_size(11.5)
@@ -278,6 +295,8 @@ class Dropdown extends View {
       if (inco?.state === "ready") cards.push(this.inco(t, inco));
       else if (inco?.state === "signed-out") cards.push(this.signedOut(t));
       else if (inco?.state === "failed") cards.push(this.failure(t, "f-inco", "Inco console not readable", inco.cause));
+      if (snap.jev?.state === "ready") cards.push(this.jev(t, snap.jev));
+      else if (snap.jev?.state === "failed") cards.push(this.failure(t, "f-jev", "Jev usage not readable", snap.jev.cause));
       if (snap.limit.state === "failed") cards.push(this.failure(t, "f-limit", "Gateway key not readable", snap.limit.cause));
       else cards.push(...snap.limit.limits.map((l, i) => this.budget(t, l, i)));
     }
