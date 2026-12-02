@@ -9,7 +9,6 @@ Prints https://<machine>.<tailnet>.ts.net:<port> and removes the route on exit o
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 
@@ -35,20 +34,6 @@ def find_tailscale() -> str:
     die("tailscale CLI not found")
 
 
-def get_self_dns(ts: str) -> str:
-    proc = subprocess.run([ts, "status", "--json"], capture_output=True, text=True)
-    if proc.returncode != 0:
-        die(f"tailscale status failed: {proc.stderr.strip() or proc.stdout.strip()}")
-    try:
-        data = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        die(f"invalid JSON from tailscale status: {exc}")
-    dns = str(data.get("Self", {}).get("DNSName", "")).strip(".")
-    if not dns:
-        die("tailscale status --json returned no Self.DNSName")
-    return dns
-
-
 def port_already_exposed(ts: str, port: int) -> bool:
     proc = subprocess.run([ts, "serve", "status", "--json"], capture_output=True, text=True)
     if proc.returncode != 0:
@@ -57,7 +42,8 @@ def port_already_exposed(ts: str, port: int) -> bool:
         data = json.loads(proc.stdout or "{}")
     except json.JSONDecodeError as exc:
         die(f"invalid JSON from tailscale serve status: {exc}")
-    return str(port) in (data.get("TCP") or {})
+    configurations = [data, *(data.get("Foreground") or {}).values()]
+    return any(str(port) in (config.get("TCP") or {}) for config in configurations)
 
 
 def main() -> None:
@@ -71,42 +57,10 @@ def main() -> None:
         die(f"invalid port {port}: must be between 1 and 65535", code=2)
 
     ts = find_tailscale()
-    self_dns = get_self_dns(ts)
     if port_already_exposed(ts, port):
         die(f"port {port} is already exposed in tailscale serve")
 
-    def on_signal(signum: int, _frame: object) -> None:
-        raise SystemExit(0)
-
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, on_signal)
-
-    exposed = False
-    try:
-        proc = subprocess.run(
-            [ts, "serve", "--bg", f"--https={port}", f"http://127.0.0.1:{port}"],
-            capture_output=True,
-            text=True,
-        )
-        if proc.returncode != 0:
-            detail = proc.stderr.strip() or proc.stdout.strip()
-            die(f"tailscale serve failed: {detail}")
-        exposed = True
-        print(f"https://{self_dns}:{port}", flush=True)
-        signal.pause()
-    finally:
-        if exposed:
-            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-                signal.signal(sig, signal.SIG_IGN)
-            off = subprocess.run(
-                [ts, "serve", f"--https={port}", "off"],
-                capture_output=True,
-                text=True,
-            )
-            if off.returncode != 0:
-                detail = off.stderr.strip() or off.stdout.strip()
-                print(f"expose: failed to remove port {port}: {detail}", file=sys.stderr)
-                sys.exit(1)
+    os.execv(ts, [ts, "serve", f"--https={port}", f"http://127.0.0.1:{port}"])
 
 
 if __name__ == "__main__":
