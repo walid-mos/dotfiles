@@ -7,6 +7,8 @@ Usage:
 Prints:
   https://artifacts.<tailnet>/<scope>/<name>/<version>/<path>
 """
+from __future__ import annotations
+
 from collections import deque
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -217,6 +219,8 @@ def publish(name: str, target_arg: str) -> None:
             proc.stdin.close()
         except BrokenPipeError:
             broken_pipe = True
+        # Python 3.9 flushes stdin in communicate() whenever it is set.
+        proc.stdin = None
 
     out, err = proc.communicate()
     if proc.returncode != 0:
