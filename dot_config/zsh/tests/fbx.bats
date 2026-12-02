@@ -5,8 +5,8 @@
 # L'état du réseau (baux, réglages) est vérifié à part, dans reseau.bats.
 #
 # Lancer : bats ~/.config/zsh/tests
-# Prérequis : LAN Freebox, `fbx auth` fait, droit « settings » accordé.
-# Sur Linux (LXC ops) : lancer sous `infisical run` (FBX_APP_TOKEN).
+# Prérequis : LAN Freebox, droit « settings » accordé.
+# Inject FBX_APP_TOKEN when launching the tests.
 
 load helpers
 
@@ -104,7 +104,7 @@ assert_clean_failure() {
   while kill -0 "$pid" 2>/dev/null; do ps -axww -o args= >>"$snap"; done
   wait "$pid"
   [ -s "$snap" ]
-  ! grep -qF "$tok" "$snap" || false
+  ! grep -qF -f <(printf '%s\n' "$tok") "$snap" || false
   ! grep -q "X-Fbx-App-Auth" "$snap" || false
 }
 

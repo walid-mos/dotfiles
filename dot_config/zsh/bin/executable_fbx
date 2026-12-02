@@ -1,16 +1,14 @@
 #!/usr/bin/env zsh
 # fbx — mini client API Freebox OS (zsh + curl + jq + openssl).
-# Portable macOS / Linux. Token : Trousseau sur macOS (service: freebox-api) ; sur Linux (LXC ops), variable
-# FBX_APP_TOKEN injectée par `infisical run` (coffre ops). Aucun secret n'apparaît en argv (ps) :
-# HMAC calculé via builtins + openssl sur stdin, en-tête de session passé à curl par -K <(...).
+# Portable on macOS and Linux. Inject FBX_APP_TOKEN at launch.
+# Compute HMAC through standard input and pass the session header to curl through a file descriptor.
 setopt no_unset pipe_fail
 
 USAGE="Usage: fbx auth | fbx perms | fbx get|delete <path> | fbx put|post <path> <json>
 <path> relatif à /api/vN/ (ex: lan/browser/pub/). Hôte par défaut : passerelle macOS, surchargeable via FBX_URL."
 [[ $OSTYPE == darwin* ]] && FBX_OS=mac || FBX_OS=linux
-# une autorisation d'app par machine : le serveur n'utilise jamais le jeton du Mac
+# one app authorization for the Macs, one for the server: the server never uses the Macs' token
 if [[ $FBX_OS == mac ]]; then APP_ID=${FBX_APP_ID:-fr.local.fbx-cli}; else APP_ID=${FBX_APP_ID:-fr.local.fbx-server}; fi
-KC=(-s freebox-api -a $APP_ID)
 
 die() { print -ru2 -- "$*"; exit 1 }
 
@@ -59,8 +57,7 @@ hmac_sha1() {
 }
 
 token() {
-  if [[ $FBX_OS == mac ]]; then security find-generic-password $KC -w 2>/dev/null || die "Pas de token. Lance: fbx auth"
-  else [[ -n ${FBX_APP_TOKEN-} ]] && print -r -- $FBX_APP_TOKEN || die "Pas de token (FBX_APP_TOKEN, injecté par infisical run)"; fi
+  [[ -n ${FBX_APP_TOKEN-} ]] && print -r -- $FBX_APP_TOKEN || die "Missing FBX_APP_TOKEN. Inject it when launching fbx."
 }
 
 login() {
@@ -73,6 +70,8 @@ login() {
 
 auth() {
   local app res s i
+  [[ -n ${FBX_TOKEN_OUT-} ]] || die "FBX_TOKEN_OUT must point to a new file in a private directory."
+  [[ ! -e $FBX_TOKEN_OUT && ! -L $FBX_TOKEN_OUT ]] || die "FBX_TOKEN_OUT already exists."
   app=$(jq -nc --arg id $APP_ID --arg dev "$(scutil --get LocalHostName 2>/dev/null || hostname -s)" \
     '{app_id:$id, app_name:"fbx CLI (Claude)", app_version:"2.0", device_name:$dev}')
   res=$(req POST login/authorize/ $app | ok) || exit 1
@@ -81,17 +80,8 @@ auth() {
     s=$(req GET "login/authorize/$(jq -r .track_id <<<$res)" | ok) || exit 1
     case $(jq -r .status <<<$s) in
       granted)
-        if [[ $FBX_OS == mac ]]; then
-          # token passé via stdin (mode interactif de security), jamais en argv
-          print -r -- "add-generic-password -U $KC -w \"$(jq -r .app_token <<<$res)\"" | security -i >/dev/null \
-            || die "Échec d'écriture dans le Trousseau"
-          print "OK, token enregistré dans le Trousseau."
-        else
-          # Linux : jamais à l'écran ; fichier 0600 (FBX_TOKEN_OUT) à verser dans Infisical puis à détruire
-          [[ -n ${FBX_TOKEN_OUT-} ]] || die "FBX_TOKEN_OUT requis sur Linux"
-          ( umask 077; jq -j .app_token <<<$res >| $FBX_TOKEN_OUT ) || die "Échec d'écriture de $FBX_TOKEN_OUT"
-          print "OK, token écrit dans $FBX_TOKEN_OUT (0600)."
-        fi
+        ( setopt no_clobber; umask 077; jq -je .app_token <<<$res > "$FBX_TOKEN_OUT" ) || die "Could not write $FBX_TOKEN_OUT."
+        print "Token written to $FBX_TOKEN_OUT (0600)."
         return ;;
       pending) sleep 2 ;;
       *) die "Statut: $(jq -r .status <<<$s)" ;;
