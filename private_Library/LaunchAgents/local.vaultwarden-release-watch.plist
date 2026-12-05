@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Daily check for a Vaultwarden release that supports the flag the server is pinned to an unreleased build for.
+     The header of the script says what it does and when to remove it. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.vaultwarden-release-watch</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/walid-mos/.local/bin/vaultwarden-release-watch</string>
+    <string>macos-native-credential-sync</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>10</integer>
+    <key>Minute</key><integer>0</integer>
+  </dict>
+  <key>StandardOutPath</key><string>/Users/walid-mos/Library/Logs/vaultwarden-release-watch.log</string>
+  <key>StandardErrorPath</key><string>/Users/walid-mos/Library/Logs/vaultwarden-release-watch.log</string>
+</dict>
+</plist>

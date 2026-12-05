@@ -1,0 +1,46 @@
+#!/bin/sh
+# vaultwarden-release-watch <feature-flag>: says when a Vaultwarden release supports a client feature flag.
+#
+# The Vaultwarden server (Proxmox container `vaultwarden`, /etc/containers/systemd/vaultwarden.container) stays pinned
+# to an unreleased build for as long as no release supports the flag it needs. Run daily by launchd
+# (~/Library/LaunchAgents/local.vaultwarden-release-watch.plist), this shows a macOS notification once the latest
+# release lists the flag, and again on every run until the server is back on a release tag and this watcher is
+# removed together with its agent. A check that could not be done is notified too: silence means "not yet".
+set -eu
+
+flag=$1
+repo=dani-garcia/vaultwarden
+
+notify() {
+  osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Vaultwarden release watch"' \
+    -e 'end run' "$1"
+}
+
+log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1"; }
+
+fail() {
+  log "FAILED: $1" >&2
+  notify "Check failed: $1"
+  exit 1
+}
+
+fetch() { curl -fsS --retry 5 --retry-all-errors --retry-delay 10 --max-time 60 "$1"; }
+
+tag=$(fetch "https://api.github.com/repos/$repo/releases/latest" | jq -er .tag_name) ||
+  fail "cannot read the latest release of $repo"
+case $tag in
+  '' | *[!0-9A-Za-z._-]*) fail "unexpected release tag" ;;
+esac
+
+# The flags a server version accepts are the SUPPORTED_FEATURE_FLAGS list of its src/config.rs.
+config=$(fetch "https://raw.githubusercontent.com/$repo/$tag/src/config.rs") ||
+  fail "cannot read src/config.rs of $tag"
+printf '%s\n' "$config" | grep -q 'pub const SUPPORTED_FEATURE_FLAGS' ||
+  fail "no SUPPORTED_FEATURE_FLAGS in src/config.rs of $tag: this watcher must be updated"
+
+if printf '%s\n' "$config" | grep -qF "\"$flag\""; then
+  log "release $tag supports $flag"
+  notify "Vaultwarden $tag supports $flag: the server can go back to a release tag."
+else
+  log "release $tag does not support $flag yet"
+fi
