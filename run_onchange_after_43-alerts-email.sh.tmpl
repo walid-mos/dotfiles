@@ -1,0 +1,29 @@
+{{- $tpl := joinPath .chezmoi.homeDir ".pi/agent/skills/alerts/assets/email-template" -}}
+{{- $lock := joinPath $tpl "pnpm-lock.yaml" -}}
+{{- $pkg := joinPath $tpl "package.json" -}}
+{{- $srcFiles := glob (joinPath $tpl "src/*") -}}
+#!/bin/bash
+# Installs and builds the React Email renderer used by ~/.pi/agent/skills/alerts/scripts/send-alert.sh
+# from its frozen lockfile in pi-agent. Rerun by chezmoi when the lockfile, manifest or template source changes.
+set -euo pipefail
+{{ if stat $lock -}}
+# pnpm-lock.yaml hash: {{ include $lock | sha256sum }}
+# package.json hash: {{ include $pkg | sha256sum }}
+{{- range $srcFiles }}
+# {{ base . }} hash: {{ include . | sha256sum }}
+{{- end }}
+command -v pnpm >/dev/null || { echo "alerts-email: pnpm not found; install it, then run chezmoi apply again" >&2; exit 1; }
+cd "{{ $tpl }}"
+pnpm install --frozen-lockfile
+permissions=$(pnpm permissions list)
+if grep -q '^Awaiting approval' <<<"$permissions"; then
+  echo "alerts-email: STOPPED: a dependency asks for a permission nobody decided yet:" >&2
+  printf '%s\n' "$permissions" >&2
+  echo "alerts-email: nothing was approved. Decide in {{ $tpl }}/pnpm-workspace.yaml, then run chezmoi apply again." >&2
+  exit 1
+fi
+pnpm build
+{{- else -}}
+echo "alerts-email: {{ $lock }} is missing (pi-agent not cloned yet, or older than the alerts email template): run chezmoi apply again" >&2
+exit 1
+{{- end }}
