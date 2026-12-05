@@ -268,6 +268,13 @@ class Dropdown extends View {
         .child("Sign in")],
       [div().w(BAR).text_size(11.5).text_color(t.muted).child("No console session is kept. Signing in opens a tab that asks for the code Inco emails.")]);
   }
+  noVault(t, r) {
+    return this.card(t, "inco-vault", [mark(t, "inco", 16), div().font_semibold().text_color(t.foreground).child("Inco"), div().flex_1(),
+      div().id("infisical-log-in").h(22).px(9).flex().items_center().rounded(6).bg(t.solid).text_color(t.solid_foreground).text_size(11.5)
+        .on_click(() => { closeOverlay(props().overlay); run("tab.new", { name: "Infisical login", argv: r.login }); })
+        .child("Log in")],
+      [div().w(BAR).text_size(11.5).text_color(t.muted).child("The console session is shared through Infisical, and the Infisical CLI holds no session on this Mac. Logging in opens a tab that runs the Infisical login.")]);
+  }
   failure(t, id, what, cause) {
     return this.card(t, id, [div().size(7).rounded(4).flex_none().bg(t.ansi3), div().font_semibold().text_color(t.foreground).child(what)],
       [div().w(BAR).text_size(11.5).text_color(t.muted).child(cause)]);
@@ -294,6 +301,7 @@ class Dropdown extends View {
       const inco = snap.inco;
       if (inco?.state === "ready") cards.push(this.inco(t, inco));
       else if (inco?.state === "signed-out") cards.push(this.signedOut(t));
+      else if (inco?.state === "no-vault-session") cards.push(this.noVault(t, inco));
       else if (inco?.state === "failed") cards.push(this.failure(t, "f-inco", "Inco console not readable", inco.cause));
       if (snap.jev?.state === "ready") cards.push(this.jev(t, snap.jev));
       else if (snap.jev?.state === "failed") cards.push(this.failure(t, "f-jev", "Jev usage not readable", snap.jev.cause));

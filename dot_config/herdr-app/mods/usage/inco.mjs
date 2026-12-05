@@ -17,15 +17,18 @@
 // Both need the Infisical CLI logged in as the user, and the Keychain needs a GUI login session (it is locked over
 // plain SSH).
 //
-// A reading is in one of three states:
+// A reading is in one of these states:
 //   { state: "ready", ... }       the console answered as the signed-in account
 //   { state: "signed-out" }       neither this Mac nor Infisical holds a session the console accepts
+//   { state: "no-vault-session", login }
+//                                 the session has to be taken from Infisical or put there, and the Infisical CLI
+//                                 holds no session on this Mac: `login` is the command (argv) that logs it in
 //   exit 1, the cause on stderr   anything else: network, a page that no longer has what is read here
 //
 // The reading holds the credit balance and one entry per UTC day, oldest first, today last: the export counts by
 // UTC day, and a day without a row in it had no request.
 import { execFile, spawn } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, watch, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
@@ -79,12 +82,49 @@ async function keep(jar) {
 	await security(['-i'], `add-generic-password -U -s ${SERVICE} -a ${ACCOUNT} -l "Herdr usage: Inco session" -w "${stored(jar)}"\n`)
 }
 
-function infisical(args) {
+const CLI_ENV = { ...process.env, INFISICAL_DISABLE_UPDATE_CHECK: 'true' }
+
+/** A vault command is needed and the Infisical CLI holds no session on this Mac. */
+class NoVaultSession extends Error {
+	constructor(login) {
+		super(`the Infisical CLI holds no session on this Mac: run \`${login.join(' ')}\``)
+		this.login = login
+	}
+}
+
+/** The command that logs the CLI in: back into the profile vault commands use here, which every other program
+ *  using that profile is then signed in with too, or a first login when this Mac has no profile yet
+ *  (`profile current` then exits 1). */
+async function loginCommand(domain) {
+	const profile = await new Promise((resolve) =>
+		execFile('infisical', ['profile', 'current', '--plain'], { encoding: 'utf8', timeout: 30_000, env: CLI_ENV }, (error, stdout) => resolve(error ? '' : stdout.trim())),
+	)
+	return ['infisical', 'login', ...(profile ? ['--profile', profile] : []), '--domain', domain]
+}
+
+/** Whether the Infisical CLI holds a session. `login status` only reports, where a vault command run without a
+ *  session opens the browser to log in and waits there: so this is asked before each of them. */
+async function signedIn(domain) {
+	const { error, stdout } = await new Promise((resolve) =>
+		execFile('infisical', ['login', 'status', '--json', '--domain', domain], { encoding: 'utf8', timeout: 30_000, env: CLI_ENV }, (error, stdout) => resolve({ error, stdout })),
+	)
+	if (error) {
+		// An exit code is the CLI's own answer that it can read no session; without one it did not run to its end.
+		if (typeof error.code === 'number') return false
+		throw new Error(`\`infisical login status\` could not be run: ${error.message}`)
+	}
+	const { sessions } = JSON.parse(stdout)
+	if (!Array.isArray(sessions)) throw new Error('`infisical login status --json` no longer lists sessions')
+	return sessions.some((session) => session.status === 'authenticated')
+}
+
+async function infisical(args) {
 	const core = Object.fromEntries([...readFileSync(CORE_ENV, 'utf8').matchAll(/^(\w+)=(.*)$/gm)].map((m) => [m[1], m[2]]))
 	if (!core.INFISICAL_DOMAIN || !core.INFISICAL_CORE_ID) throw new Error(`${CORE_ENV} does not name the Infisical instance and its core vault`)
+	if (!(await signedIn(core.INFISICAL_DOMAIN))) throw new NoVaultSession(await loginCommand(core.INFISICAL_DOMAIN))
 	const where = ['--domain', core.INFISICAL_DOMAIN, '--projectId', core.INFISICAL_CORE_ID, '--env', VAULT_ENV, '--path', VAULT_PATH, '--silent']
 	return new Promise((resolve, reject) => {
-		execFile('infisical', [...args, ...where], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, INFISICAL_DISABLE_UPDATE_CHECK: 'true' } }, (error, stdout, stderr) =>
+		execFile('infisical', [...args, ...where], { encoding: 'utf8', timeout: 30_000, env: CLI_ENV }, (error, stdout, stderr) =>
 			error ? reject(new Error(`Infisical could not be reached for the Inco session (is \`infisical login\` done on this Mac?): ${(stderr.trim() || error.message).slice(0, 300)}`)) : resolve(stdout),
 		)
 	})
@@ -266,31 +306,69 @@ async function login() {
 	if (!existsSync(join(tests, 'node_modules'))) symlinkSync(TOOLING, join(tests, 'node_modules'))
 	const private_ = mkdtempSync(join(tmpdir(), 'inco-login-'))
 	const codeFile = join(private_, 'code')
+	// e2e opens each run in a browser without cookies, which Clerk takes for a new device and answers with an emailed
+	// code. The last session's cookies, even a signed-out one's, name a device Clerk has seen: the run starts with them.
+	const jarFile = join(private_, 'jar')
+	const last = (await keptJar()) ?? (await sharedJar())
+	writeFileSync(jarFile, JSON.stringify(last ?? []), { mode: 0o600 })
+	// The run writes each step it reaches to the status file, one line each, and `code` when Inco emailed a code.
+	const statusFile = join(private_, 'status')
+	writeFileSync(statusFile, '', { mode: 0o600 })
 	const prompt = createInterface({ input: process.stdin, output: process.stdout })
+	// e2e's live display redraws the whole terminal and buries the code prompt: its output goes to a log instead.
+	const log = join(E2E_ROOT, 'inco-login-out.log')
+	const logFd = openSync(log, 'w')
+	const asking = new AbortController()
+	let shown = 0
+	let asked
+	const follow = () => {
+		const steps = readFileSync(statusFile, 'utf8').split('\n').slice(0, -1)
+		for (const step of steps.slice(shown)) {
+			if (step !== 'code') console.log(step)
+			else asked ??= prompt.question('Inco emailed a code. Type it and press Enter: ', { signal: asking.signal }).then(
+				(code) => writeFileSync(codeFile, `${code.trim()}\n`, { mode: 0o600 }),
+				(error) => { if (error.name !== 'AbortError') throw error },
+			)
+		}
+		shown = steps.length
+	}
+	const watcher = watch(statusFile, follow)
 	try {
+		console.log(`Signing in to platform.inco.ai (the run's full output goes to ${log}).`)
 		const run = spawn(join(TOOLING, '.bin/e2e'), ['run', 'tests/inco/login.e2e.ts', '--target', 'chromium', '--output', 'inco-login-out'], {
 			cwd: E2E_ROOT,
-			env: { ...process.env, INCO_CODE_FILE: codeFile, INCO_KEYCHAIN_SERVICE: SERVICE, INCO_KEYCHAIN_ACCOUNT: ACCOUNT, E2E_TELEMETRY_DISABLED: '1' },
-			stdio: ['ignore', 'inherit', 'inherit'],
+			env: { ...process.env, INCO_CODE_FILE: codeFile, INCO_JAR_FILE: jarFile, INCO_STATUS_FILE: statusFile, INCO_KEYCHAIN_SERVICE: SERVICE, INCO_KEYCHAIN_ACCOUNT: ACCOUNT, E2E_TELEMETRY_DISABLED: '1' },
+			stdio: ['ignore', logFd, logFd],
 		})
-		const ended = new Promise((resolve) => run.on('exit', resolve))
-		console.log('Signing in to platform.inco.ai. If Inco emails a code, type it here and press Enter (it is not needed when the sign-in finishes by itself).')
-		const typed = prompt.question('Code: ').then((code) => writeFileSync(codeFile, `${code.trim()}\n`, { mode: 0o600 }), () => undefined)
-		const code = await ended
-		prompt.close()
-		await typed
-		if (code !== 0) throw new Error(`the sign-in run failed with exit ${code}; its trace is under ${E2E_ROOT}/inco-login-out`)
+		const code = await new Promise((resolve) => run.on('exit', resolve))
+		follow()
+		// A question still open when the run ends is not answered any more.
+		asking.abort()
+		await asked
+		if (code !== 0) {
+			// e2e marks the failure's cause with an arrow; the rest of the log is there for the details.
+			const causes = [...new Set(readFileSync(log, 'utf8').split('\n').filter((line) => line.trim().startsWith('→')).map((line) => line.trim()))]
+			throw new Error(`the sign-in failed: ${causes.join(' ') || `e2e exited with ${code}`}\nFull output: ${log}, trace under ${E2E_ROOT}/inco-login-out`)
+		}
 		await publish()
 		console.log('Signed in: the session is kept on this Mac and in Infisical for the others.')
 	} finally {
+		watcher.close()
 		prompt.close()
+		closeSync(logFd)
 		rmSync(private_, { recursive: true, force: true })
 	}
 }
 
+/** A reading says how to log in to the vault it could not use; the other commands fail on it. */
+function withoutVault(error) {
+	if (error instanceof NoVaultSession) return { state: 'no-vault-session', login: error.login }
+	throw error
+}
+
 const command = process.argv[2]
 try {
-	if (command === 'read') console.log(JSON.stringify(await read()))
+	if (command === 'read') console.log(JSON.stringify(await read().catch(withoutVault)))
 	else if (command === 'login') await login()
 	else if (command === 'share') await publish()
 	else {

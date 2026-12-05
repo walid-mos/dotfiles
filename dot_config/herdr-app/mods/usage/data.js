@@ -4,6 +4,8 @@
 //   { state: "ready", ... }            the source answered
 //   { state: "failed", cause: string } it did not, and `cause` is what it (or the machine) said
 //   { state: "signed-out" }            Inco only: no console session is kept, a sign-in is needed
+//   { state: "no-vault-session", login } Inco only: the Infisical CLI holds no session on this Mac, and `login`
+//                                      is the command (argv) that logs it in
 // A snapshot holds one reading per source and the time it was taken. No snapshot yet means loading.
 // magpie serves Antigravity but refuses to read its usage (asking Google every few minutes puts the account at
 // risk), so agy itself is asked, rarely, on the magpie host where the account is signed in.
