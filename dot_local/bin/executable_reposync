@@ -165,7 +165,10 @@ launch() {
   local INFISICAL_DOMAIN= INFISICAL_CORE_ID= INFISICAL_PROFILE=
   source $REPOSYNC_INFISICAL_ENV
   local -a prof; [[ -n $INFISICAL_PROFILE ]] && prof=(--profile $INFISICAL_PROFILE)
-  while ! infisical secrets $prof --domain $INFISICAL_DOMAIN --projectId $INFISICAL_CORE_ID --env main --path /homelab/relay --silent >/dev/null 2>&1; do
+  # `infisical login status` only reports. It is asked first because a vault command run without a session opens the
+  # browser to log in and waits there, on every try.
+  while ! { infisical login status $prof --domain $INFISICAL_DOMAIN --json 2>/dev/null | jq -e '.sessions | any(.status == "authenticated")' >/dev/null 2>&1 &&
+            infisical secrets $prof --domain $INFISICAL_DOMAIN --projectId $INFISICAL_CORE_ID --env main --path /homelab/relay --silent >/dev/null 2>&1 }; do
     log "session Infisical indisponible, nouvel essai dans 5 min"
     sleep 300
   done
