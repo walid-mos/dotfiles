@@ -10,6 +10,10 @@
     <string>/Users/walid-mos/.local/bin/vaultwarden-release-watch</string>
     <string>macos-native-credential-sync</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
   <key>StartCalendarInterval</key>
   <dict>
     <key>Hour</key><integer>10</integer>

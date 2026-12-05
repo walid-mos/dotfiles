@@ -3,24 +3,43 @@
 #
 # The Vaultwarden server (Proxmox container `vaultwarden`, /etc/containers/systemd/vaultwarden.container) stays pinned
 # to an unreleased build for as long as no release supports the flag it needs. Run daily by launchd
-# (~/Library/LaunchAgents/local.vaultwarden-release-watch.plist), this shows a macOS notification once the latest
-# release lists the flag, and again on every run until the server is back on a release tag and this watcher is
-# removed together with its agent. A check that could not be done is notified too: silence means "not yet".
+# (~/Library/LaunchAgents/local.vaultwarden-release-watch.plist), this sends an email once the latest release lists
+# the flag, and again on every run until the server is back on a release tag and this watcher is removed together
+# with its agent. A check that could not be done is mailed too: no mail means "not yet", unless the log
+# (~/Library/Logs/vaultwarden-release-watch.log) says the mail itself could not be sent.
+#
+# The mail goes through Resend. Its key and both addresses (RESEND_API_KEY, MAIL_FROM, MAIL_TO) are read from
+# Infisical, core:/homelab/vaultwarden-release-watch, with the user's CLI session, only by the process that sends.
 set -eu
+
+# Internal: `mail` runs this under `infisical run`, the only place where the mail secrets are in the environment.
+# The key reaches curl through a file descriptor, never as an argument.
+if [ "${1-}" = __mail ]; then
+  jq -n --arg from "$MAIL_FROM" --arg to "$MAIL_TO" --arg subject "$2" --arg text "$3" \
+    '{from: $from, to: [$to], subject: $subject, text: $text}' |
+    curl -fsS --retry 5 --retry-all-errors --retry-delay 10 --max-time 60 -o /dev/null \
+      -H 'Content-Type: application/json' -H @/dev/fd/3 --data-binary @- https://api.resend.com/emails 3<<EOF
+Authorization: Bearer $RESEND_API_KEY
+EOF
+  exit
+fi
 
 flag=$1
 repo=dani-garcia/vaultwarden
 
-notify() {
-  osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Vaultwarden release watch"' \
-    -e 'end run' "$1"
-}
-
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1"; }
+
+mail() {
+  # shellcheck source=/dev/null
+  . "$HOME/.config/infisical/core.env"
+  infisical run --domain "$INFISICAL_DOMAIN" --projectId "$INFISICAL_CORE_ID" --env main \
+    --path /homelab/vaultwarden-release-watch --silent --log-level error -- "$0" __mail "$1" "$2"
+}
 
 fail() {
   log "FAILED: $1" >&2
-  notify "Check failed: $1"
+  mail "Vaultwarden release watch: check failed" "The daily check could not be done: $1." ||
+    log "FAILED: the failure mail could not be sent" >&2
   exit 1
 }
 
@@ -40,7 +59,12 @@ printf '%s\n' "$config" | grep -q 'pub const SUPPORTED_FEATURE_FLAGS' ||
 
 if printf '%s\n' "$config" | grep -qF "\"$flag\""; then
   log "release $tag supports $flag"
-  notify "Vaultwarden $tag supports $flag: the server can go back to a release tag."
+  if ! mail "Vaultwarden $tag supports $flag" \
+    "Vaultwarden $tag lists $flag: the server can go back to a release tag. This mail is sent daily until the watcher is removed."; then
+    log "FAILED: the mail could not be sent" >&2
+    exit 1
+  fi
+  log "mail sent"
 else
   log "release $tag does not support $flag yet"
 fi
