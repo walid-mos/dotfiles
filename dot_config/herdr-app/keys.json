@@ -23,7 +23,7 @@
     "alt-k": "pane.go:up",
     "alt-l": "pane.go:right",
     "alt-n": "pane.split:right",
-    "alt-m": "pane.split:down",
+    "alt-v": "pane.split:down",
     "alt-x": "pane.close",
     "alt-z": "pane.zoom",
     "ctrl-alt-h": "pane.resize:left",
