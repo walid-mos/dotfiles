@@ -24,6 +24,10 @@
     "cmd-shift-d": "pane.split:down",
     "cmd-shift-w": "pane.close",
     "cmd-shift-enter": "pane.zoom",
+    "alt-h": "pane.go:left",
+    "alt-j": "pane.go:down",
+    "alt-k": "pane.go:up",
+    "alt-l": "pane.go:right",
     "cmd-alt-left": "pane.go:left",
     "cmd-alt-right": "pane.go:right",
     "cmd-alt-up": "pane.go:up",
@@ -59,6 +63,12 @@
     "ctrl-7": "space.select:7",
     "ctrl-8": "space.select:8",
     "ctrl-9": "space.select:9"
+  },
+  "layout:main": {
+    "alt-h": "nav.left",
+    "alt-j": "nav.down",
+    "alt-k": "nav.up",
+    "alt-l": "nav.right"
   },
   "terminal": {
     "cmd-f": "terminal.search",
