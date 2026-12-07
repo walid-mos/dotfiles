@@ -16,7 +16,7 @@ opt.breakindent = true
 opt.showbreak = "↪ "
 opt.winborder = "rounded"
 opt.list = true
-opt.listchars = { tab = "» ", trail = "·", nbsp = "␣" }
+opt.listchars = { trail = "·", nbsp = "␣" }
 
 -- Let the terminal handle mouse selection, including in :messages.
 opt.mouse = ""
