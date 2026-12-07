@@ -30,9 +30,11 @@ opt.ignorecase = true
 opt.smartcase = true
 opt.inccommand = "split"
 
+-- A tab renders 4 columns wide (the tab-indented extension sources read as indentation again):
+-- inserted indentation still follows expandtab/shiftwidth/tabstop for new lines: see below.
+opt.tabstop = 4
 opt.expandtab = true
 opt.shiftwidth = 2
-opt.tabstop = 2
 opt.smartindent = true
 
 opt.splitright = true
