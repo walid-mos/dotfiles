@@ -1,1 +1,0 @@
-{ "place": "none", "overlay": { "width": 2, "height": 2 }, "palette": [{ "title": "Start seamless pane navigation", "command": "mod.open", "args": { "name": "nav" }, "words": "nvim neovim alt hjkl relay" }] }

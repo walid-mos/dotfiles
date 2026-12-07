@@ -62,12 +62,6 @@
     "ctrl-8": "space.select:8",
     "ctrl-9": "space.select:9"
   },
-  "layout:main": {
-    "alt-h": "nav.left",
-    "alt-j": "nav.down",
-    "alt-k": "nav.up",
-    "alt-l": "nav.right"
-  },
   "terminal": {
     "cmd-f": "terminal.search",
     "cmd-a": "terminal.select_all",
