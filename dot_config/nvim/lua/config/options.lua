@@ -16,7 +16,9 @@ opt.breakindent = true
 opt.showbreak = "↪ "
 opt.winborder = "rounded"
 opt.list = true
-opt.listchars = { trail = "·", nbsp = "␣" }
+-- With `list` on and no `tab:` entry here, a tab draws as ^I (control marker); "  " renders it
+-- as the plain whitespace its tabstop gives it instead.
+opt.listchars = { tab = "  ", trail = "·", nbsp = "␣" }
 
 -- Let the terminal handle mouse selection, including in :messages.
 opt.mouse = ""
