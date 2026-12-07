@@ -5,8 +5,9 @@
 // pane, Herdr moves.
 //
 // A key reaches this mod only while a copy of it is shown, and a shipped layout has no block
-// to give it: `mod.open {name: "nav"}` starts it as an empty one-pixel window, which Herdr
-// reopens with the layout it was started in.
+// to give it: `mod.open {name: "nav"}` starts it as an empty window, which Herdr reopens with
+// the layout it was started in. A window takes every press on it and an overlay size up to 1
+// is a share of the app window, so its size stays in pixels, above 1.
 
 import { div } from "gpui-kit";
 import { nextCommand, focused, panes, spaces, run, props, openOverlay, closeOverlay } from "herdr";
@@ -26,7 +27,7 @@ export default class Nav {
   init(_props, cx) {
     const { overlay, relay } = props() ?? {};
     if (overlay && !relay) {
-      openOverlay({ mod: "nav", kind: "window", key: "nav-relay", keep: true, frame: "none", width: 1, height: 1, at: { x: 0, y: 0 }, props: { relay: true } });
+      openOverlay({ mod: "nav", kind: "window", key: "nav", keep: true, frame: "none", width: 2, height: 2, at: { x: 0, y: 0 }, props: { relay: true } });
       closeOverlay(overlay);
       return;
     }
