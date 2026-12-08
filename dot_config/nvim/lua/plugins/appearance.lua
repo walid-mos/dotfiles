@@ -13,31 +13,36 @@ return {
     },
   },
   -- Vertical indent guides at every level (VSCode-style, drawn by indent-blankline):
-  -- the guide's ink is the theme's Whitespace color at 30% strength (blend 70), a whisper
-  -- of a line rather than a full-color bar; the treesitter scope of the block under the
-  -- cursor stays a plain Comment, one visible step above the guides. The highlight setup
-  -- hook re-computes the mix after every colorscheme change (light/dark pair included).
+  -- the guide's ink is the theme's Whitespace color at 15% strength (blend 85), a whisper
+  -- of a line; the treesitter scope of the block under the cursor is Comment at 30% (blend 70)
   {
     "lukas-reineke/indent-blankline.nvim",
     main = "ibl",
     event = { "BufReadPre", "BufNewFile" },
     opts = function()
       require("ibl.hooks").register(require("ibl.hooks").type.HIGHLIGHT_SETUP, function()
-        local fg
-        for _, hl_name in ipairs({ "Whitespace", "Comment" }) do
-          local hl = vim.api.nvim_get_hl(0, { name = hl_name, link = false })
+        -- Guide ink = the theme's Whitespace color at 15% strength (blend 85); the scope ink
+        -- = Comment at 30% (blend 70). Recomputed on every colorscheme load, light/dark pair
+        -- included; without it these groups would keep the previous theme's colors.
+        for _, spec in ipairs({
+          { source = "Whitespace", group = "IblGuide", blend = 85 },
+          { source = "Comment", group = "IblScopeInk", blend = 70 },
+        }) do
+          local hl = vim.api.nvim_get_hl(0, { name = spec.source, link = false })
           if hl and hl.fg then
-            fg = hl.fg
-            break
+            vim.api.nvim_set_hl(0, spec.group, { fg = hl.fg, blend = spec.blend })
+          else
+            vim.api.nvim_set_hl(0, spec.group, { link = spec.source })
           end
         end
-        vim.api.nvim_set_hl(0, "IblGuide", fg ~= nil and { fg = fg, blend = 70 } or { link = "Whitespace" })
       end)
       return {
         -- tab_char: for tab-indented buffers ibl draws each tab's first column and falls back
         -- to the listchars tab (spaces here), which would hide the guide.
         indent = { char = "▏", tab_char = "▏", highlight = { "IblGuide" } },
-        scope = { enabled = true, highlight = "Comment" },
+        -- The scope's own stroke is one notch wider than the guides: "▎" (three-eighths block)
+        -- against "▏" (one-eighth), so the block under the cursor reads first.
+        scope = { enabled = true, highlight = { "IblScopeInk" }, char = "▎" },
       }
     end,
   },
