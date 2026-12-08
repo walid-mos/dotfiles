@@ -22,8 +22,8 @@ return {
         local bg = vim.api.nvim_get_hl(0, { name = "Normal", link = false }).bg
         -- ibl overlays guides with hl_mode = "combine", so mix the foreground into the theme background here.
         for _, spec in ipairs({
-          { source = "Whitespace", group = "IblGuide", fade = 40 },
-          { source = "Comment", group = "IblScopeInk", fade = 50 },
+          { source = "Whitespace", group = "IblGuide", fade = 25 },
+          { source = "Comment", group = "IblScopeInk", fade = 45 },
         }) do
           local fg = vim.api.nvim_get_hl(0, { name = spec.source, link = false }).fg
           if fg and bg then
