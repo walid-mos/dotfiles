@@ -12,26 +12,29 @@ return {
       set_light_mode = function() vim.o.background = "light" end,
     },
   },
-  -- Vertical indent guides at every level (VSCode-style, drawn by indent-blankline):
-  -- the guide's ink is the theme's Whitespace color at 60% strength, and the treesitter
-  -- scope of the block under the cursor is Comment at half strength (blend 50).
   {
     "lukas-reineke/indent-blankline.nvim",
     main = "ibl",
     event = { "BufReadPre", "BufNewFile" },
     opts = function()
-      require("ibl.hooks").register(require("ibl.hooks").type.HIGHLIGHT_SETUP, function()
-        -- Guide ink = the theme's Whitespace color at 60% strength (blend 40); the scope ink
-        -- = Comment at 50% (blend 50). nvim's `blend` is transparency, so LOWER = more visible;
-        -- recomputed on every colorscheme load, light/dark pair included, without these groups
-        -- would keep the previous theme's colors.
+      local hooks = require("ibl.hooks")
+      hooks.register(hooks.type.HIGHLIGHT_SETUP, function()
+        local bg = vim.api.nvim_get_hl(0, { name = "Normal", link = false }).bg
+        -- ibl overlays guides with hl_mode = "combine", so mix the foreground into the theme background here.
         for _, spec in ipairs({
-          { source = "Whitespace", group = "IblGuide", blend = 40 },
-          { source = "Comment", group = "IblScopeInk", blend = 50 },
+          { source = "Whitespace", group = "IblGuide", fade = 40 },
+          { source = "Comment", group = "IblScopeInk", fade = 50 },
         }) do
-          local hl = vim.api.nvim_get_hl(0, { name = spec.source, link = false })
-          if hl and hl.fg then
-            vim.api.nvim_set_hl(0, spec.group, { fg = hl.fg, blend = spec.blend })
+          local fg = vim.api.nvim_get_hl(0, { name = spec.source, link = false }).fg
+          if fg and bg then
+            local color = 0
+            for _, shift in ipairs({ 16, 8, 0 }) do
+              local front = bit.band(bit.rshift(fg, shift), 255)
+              local back = bit.band(bit.rshift(bg, shift), 255)
+              local channel = math.floor((front * (100 - spec.fade) + back * spec.fade + 50) / 100)
+              color = color + bit.lshift(channel, shift)
+            end
+            vim.api.nvim_set_hl(0, spec.group, { fg = color })
           else
             vim.api.nvim_set_hl(0, spec.group, { link = spec.source })
           end
@@ -41,8 +44,6 @@ return {
         -- tab_char: for tab-indented buffers ibl draws each tab's first column and falls back
         -- to the listchars tab (spaces here), which would hide the guide.
         indent = { char = "▏", tab_char = "▏", highlight = { "IblGuide" } },
-        -- The scope's own stroke is one notch wider than the guides: "▎" (three-eighths block)
-        -- against "▏" (one-eighth), so the block under the cursor reads first.
         scope = { enabled = true, highlight = { "IblScopeInk" }, char = "▎" },
       }
     end,
