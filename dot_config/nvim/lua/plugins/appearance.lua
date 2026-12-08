@@ -13,20 +13,21 @@ return {
     },
   },
   -- Vertical indent guides at every level (VSCode-style, drawn by indent-blankline):
-  -- the guide's ink is the theme's Whitespace color at 15% strength (blend 85), a whisper
-  -- of a line; the treesitter scope of the block under the cursor is Comment at 30% (blend 70)
+  -- the guide's ink is the theme's Whitespace color at 60% strength, and the treesitter
+  -- scope of the block under the cursor is Comment at half strength (blend 50).
   {
     "lukas-reineke/indent-blankline.nvim",
     main = "ibl",
     event = { "BufReadPre", "BufNewFile" },
     opts = function()
       require("ibl.hooks").register(require("ibl.hooks").type.HIGHLIGHT_SETUP, function()
-        -- Guide ink = the theme's Whitespace color at 15% strength (blend 85); the scope ink
-        -- = Comment at 30% (blend 70). Recomputed on every colorscheme load, light/dark pair
-        -- included; without it these groups would keep the previous theme's colors.
+        -- Guide ink = the theme's Whitespace color at 60% strength (blend 40); the scope ink
+        -- = Comment at 50% (blend 50). nvim's `blend` is transparency, so LOWER = more visible;
+        -- recomputed on every colorscheme load, light/dark pair included, without these groups
+        -- would keep the previous theme's colors.
         for _, spec in ipairs({
-          { source = "Whitespace", group = "IblGuide", blend = 85 },
-          { source = "Comment", group = "IblScopeInk", blend = 70 },
+          { source = "Whitespace", group = "IblGuide", blend = 40 },
+          { source = "Comment", group = "IblScopeInk", blend = 50 },
         }) do
           local hl = vim.api.nvim_get_hl(0, { name = spec.source, link = false })
           if hl and hl.fg then
