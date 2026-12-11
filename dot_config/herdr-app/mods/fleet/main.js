@@ -1,22 +1,20 @@
 // The fleet layout's panels: one mod, one copy per region. `props().view` says which region a copy draws:
-// "top", "queue", "head", "detail", "timeline" or "wall"; with no view it is the machine menu.
+// "top", "queue", "head", "detail" or "timeline"; with no view it is the machine menu.
 // The copy with `poll: true` (the timeline's) asks the machines and listens for the mod's commands.
 import { View } from "gpui-kit";
 import { checking, exec, nextCommand, notify, props, theme } from "herdr";
 import { Queue, top } from "./queue.js";
 import { Detail, head } from "./stage.js";
-import { Poller, data, showView, step, viewName } from "./store.js";
-import { machinesMenu, openMachines, timeline } from "./timeline.js";
-import { Wall } from "./wall.js";
+import { Poller, data, step } from "./store.js";
+import { Machines, openMachines, timeline } from "./timeline.js";
 
 export default class Fleet extends View {
   init(_props, cx) {
     const p = props() ?? {};
     this.view = p.view ?? "machines";
-    this.wall = Boolean(p.wall);
     if (this.view === "queue") this.part = new Queue();
     else if (this.view === "detail") this.part = new Detail(cx);
-    else if (this.view === "wall") this.part = new Wall(cx);
+    else if (this.view === "machines") this.part = new Machines(cx, !checking());
     if (!p.poll || checking()) return;
     this.poller = new Poller(cx);
     cx.spawn(async cx => {
@@ -25,8 +23,7 @@ export default class Fleet extends View {
         // A command that fails must not end the loop: the next ones would be lost without a word.
         try {
           const stop = /^stop\/([^/]+)\/(c\d+)$/.exec(command);
-          if (command === "view") showView(viewName() === "wall" ? "focus" : "wall");
-          else if (command === "machines") openMachines();
+          if (command === "machines") openMachines();
           else if (command === "next") step(1);
           else if (command === "prev") step(-1);
           else if (command === "refresh") this.poller.poll(cx);
@@ -58,13 +55,12 @@ export default class Fleet extends View {
   render(cx) {
     const t = theme();
     switch (this.view) {
-      case "top": return top(t, this.wall);
+      case "top": return top(t);
       case "queue": return this.part.render(t);
       case "head": return head(t);
       case "detail": return this.part.render(t, cx);
       case "timeline": return timeline(t);
-      case "wall": return this.part.render(t, cx);
-      default: return machinesMenu(t);
+      default: return this.part.render(t);
     }
   }
 }

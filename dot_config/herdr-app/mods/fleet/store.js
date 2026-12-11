@@ -4,8 +4,8 @@ import { agents, exec, focused, hc, layout, machines, panes, run, setShared, sha
 import * as pots from "./pots.js";
 import { PAST, build } from "./model.js";
 
-const DATA = "fleet.data", VERSION = 2;
-// How often each machine is asked: its bots and children, then the slower listings (wakes, routines, context, load).
+const DATA = "fleet.data", VERSION = 3;
+// How often each machine is asked: its bots and children, then the slower listings (wakes, routines, context).
 const FAST = 30000, SLOW = 300000, RECHECK = 3600000;
 const WAKES = 70, BATCH = 8;
 
@@ -19,7 +19,7 @@ const script = slow => [
   `if ! command -v pots >/dev/null 2>&1; then echo "@@nopots"; exit 0; fi`,
   part("status", "pots status"), part("children", "pots children"),
   ...(slow ? [part("routines", "pots routine list"), part("context", "pots context"), part("trace", `pots trace -n ${WAKES}`),
-    part("tz", "date +%z"), part("uptime", "uptime"), part("mem", "free -m")] : []),
+    part("tz", "date +%z")] : []),
 ].join("\n");
 const errorsScript = ids => ids.map(id => `echo "@@errors ${id}"; pots trace ${id} 2>&1 | grep -F ERROR | head -60; echo "@@exit 0"`).join("\n");
 
@@ -40,7 +40,7 @@ export class Poller {
   constructor(cx) {
     this.running = new Set();
     this.live = null;
-    cx.timer.every(FAST, cx => { if (window()?.visible !== false) this.poll(cx); });
+    cx.timer.every(FAST, cx => { if (visible()) this.poll(cx); });
     this.poll(cx);
   }
 
@@ -114,7 +114,7 @@ export class Poller {
       if (status !== null) { patch.status = pots.parseStatus(status); patch.statusText = status.trimEnd(); }
       if (children !== null) { const c = pots.parseChildren(children); patch.children = c.children; patch.unparsed = c.unparsed; patch.childrenText = children.trimEnd(); }
       if (slow) {
-        const routines = text("routines"), context = text("context"), trace = text("trace"), tz = text("tz"), uptime = text("uptime"), mem = text("mem");
+        const routines = text("routines"), context = text("context"), trace = text("trace"), tz = text("tz");
         const offset = tz === null ? null : pots.offsetMinutes(tz.trim());
         if (routines !== null) patch.routines = pots.parseRoutines(routines).routines;
         if (context !== null) patch.context = pots.parseContext(context);
@@ -122,8 +122,6 @@ export class Poller {
           const from = started - PAST;
           patch.wakes = pots.parseTrace(trace, offset).wakes.filter(w => w.error || w.at + w.seconds * 1000 >= from);
         } else if (trace !== null) failed.push(`date +%z printed ${JSON.stringify(tz)}`);
-        if (uptime !== null) patch.load = pots.parseLoad(uptime);
-        if (mem !== null) patch.mem = pots.parseMem(mem);
         patch.slowAt = started;
       }
       patch.error = failed.length ? failed.join("; ") : null;
@@ -169,19 +167,22 @@ export function model(now = Date.now()) {
 }
 
 const find = (node, id) => { if (node?.id === id) return node; for (const child of node?.children ?? []) { const hit = find(child, id); if (hit) return hit; } return null; };
-export const node = id => find(layout(), id);
-export const viewName = () => node("views")?.active === "wall" ? "wall" : "focus";
-export const showView = name => { if (viewName() !== name) run("layout.select", { stack: "views", child: name }); };
-const showStage = name => { if (node("stage-body")?.active !== name) run("layout.select", { stack: "stage-body", child: name }); };
+const showStage = name => { if (find(layout(), "stage-body")?.active !== name) run("layout.select", { stack: "stage-body", child: name }); };
+export const visible = () => window()?.visible !== false;
+
+/** Where a Pot keeps its records on its machine, or null while its status has not said. */
+export function database(pot) {
+  const home = pot?.status?.home, bot = pot?.status?.bots?.[0]?.name;
+  return home && bot ? `${home}/bots/${bot}/bot.sqlite` : null;
+}
 
 /** What the stage shows that is not a terminal: { type: "pot" | "child" | "errors", machine, id?, at?, pane }. */
 export const picked = () => shared("fleet.pick") ?? null;
 
-/** Opens what a row or a card stands for. A terminal goes to Herdr's own tab view; the rest to the detail view. */
+/** Opens what a row stands for. A terminal goes to Herdr's own tab view; the rest to the detail view. */
 export function open(pick) {
   if (!pick) return;
   if (pick.type === "peek") { run("terminal.peek", { terminal: pick.terminal }); return; }
-  showView("focus");
   if (pick.type === "pane") {
     if (picked()) setShared("fleet.pick", null);
     showStage("main");

@@ -20,11 +20,12 @@ export function offsetMinutes(text) {
 const stamp = (y, mo, d, h, mi, s, offset) => Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s)) - offset * 60000;
 
 export function parseStatus(text) {
-  const out = { gateway: null, service: null, bots: [], unparsed: [] };
+  const out = { home: null, gateway: null, service: null, bots: [], unparsed: [] };
   for (const line of text.split("\n")) {
-    if (!line.trim() || /^(home|pages): /.test(line)) continue;
+    if (!line.trim() || /^pages: /.test(line)) continue;
     let m;
-    if ((m = /^gateway: (.*)$/.exec(line))) out.gateway = { running: /^running\b/.test(m[1]), text: m[1] };
+    if ((m = /^home: (.*)$/.exec(line))) out.home = m[1].trim();
+    else if ((m = /^gateway: (.*)$/.exec(line))) out.gateway = { running: /^running\b/.test(m[1]), text: m[1] };
     else if ((m = /^service: (.*)$/.exec(line))) out.service = m[1];
     else if ((m = /^(\S+): (.*), channels (.*)$/.exec(line))) {
       let rest = m[2], working = 0;
@@ -85,7 +86,7 @@ export function parseRoutines(text) {
     let m;
     if ((m = /^- (\S+): cron "([^"]*)", (.*)$/.exec(line))) {
       const does = /^(wakes the bot|starts a child|runs)/.exec(m[3]);
-      last = { name: m[1], cron: m[2], does: does ? does[1] : m[3].slice(0, 40), next: null, last: null, offset: null };
+      last = { name: m[1], cron: m[2], does: does ? does[1] : m[3].slice(0, 40), text: m[3], next: null, last: null, offset: null };
       routines.push(last);
     } else if (last && (m = /^\s+(next|last): (\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d) \S+ \(([^)]+)\)/.exec(line)) && offsetMinutes(m[8]) !== null) {
       last.offset = offsetMinutes(m[8]);
@@ -136,15 +137,6 @@ export function parseContext(text) {
   const value = JSON.parse(text);
   if (typeof value?.used !== "number" || typeof value?.window !== "number") throw new Error("pots context: no used/window numbers");
   return { used: value.used, window: value.window, compactAt: typeof value.compactAt === "number" ? value.compactAt : null };
-}
-
-/** `uptime` -> the 1-minute load average, as printed. */
-export const parseLoad = text => /load averages?: ([\d.,]+)/.exec(text)?.[1]?.replace(/,$/, "") ?? null;
-
-/** The "Mem:" line of `free -m` -> MiB. */
-export function parseMem(text) {
-  const m = /^Mem:\s+(\d+)\s+(\d+)/m.exec(text);
-  return m ? { total: Number(m[1]), used: Number(m[2]) } : null;
 }
 
 function cronField(expr, lo, hi) {

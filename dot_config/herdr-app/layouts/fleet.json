@@ -14,129 +14,25 @@
   ],
   "children": [
     {
-      "id": "views",
-      "type": "stack",
-      "active": "focus",
+      "id": "focus",
+      "type": "row",
+      "divider": {
+        "width": 1,
+        "color": "border"
+      },
       "children": [
         {
-          "id": "focus",
-          "type": "row",
-          "divider": {
-            "width": 1,
-            "color": "border"
-          },
-          "children": [
-            {
-              "id": "sidebar",
-              "type": "column",
-              "size": {
-                "px": 384
-              },
-              "min": 280,
-              "max": 560,
-              "resizable": false,
-              "children": [
-                {
-                  "id": "queue-top",
-                  "type": "block",
-                  "size": {
-                    "px": 42
-                  },
-                  "window_drag": true,
-                  "content": {
-                    "mod": "fleet",
-                    "props": {
-                      "view": "top"
-                    }
-                  }
-                },
-                {
-                  "id": "queue",
-                  "type": "block",
-                  "content": {
-                    "mod": "fleet",
-                    "props": {
-                      "view": "queue"
-                    }
-                  }
-                }
-              ]
-            },
-            {
-              "id": "stage",
-              "type": "column",
-              "resizable": false,
-              "children": [
-                {
-                  "id": "stage-head",
-                  "type": "block",
-                  "size": {
-                    "px": 42
-                  },
-                  "window_drag": true,
-                  "content": {
-                    "mod": "fleet",
-                    "props": {
-                      "view": "head"
-                    }
-                  }
-                },
-                {
-                  "id": "stage-body",
-                  "type": "stack",
-                  "active": "main",
-                  "children": [
-                    {
-                      "id": "main",
-                      "type": "block",
-                      "background": "border",
-                      "content": {
-                        "tab": "active",
-                        "pane": {
-                          "gap": 1,
-                          "background": "background",
-                          "border": {
-                            "width": 1,
-                            "color": "background"
-                          },
-                          "focus": {
-                            "width": 1,
-                            "color": "accent"
-                          },
-                          "veil": 0.15,
-                          "header": {
-                            "content": {
-                              "mod": "sheet-pane"
-                            },
-                            "program_background": true,
-                            "height": 32
-                          }
-                        }
-                      }
-                    },
-                    {
-                      "id": "detail",
-                      "type": "block",
-                      "content": {
-                        "mod": "fleet",
-                        "props": {
-                          "view": "detail"
-                        }
-                      }
-                    }
-                  ]
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "id": "wall",
+          "id": "sidebar",
           "type": "column",
+          "size": {
+            "px": 384
+          },
+          "min": 280,
+          "max": 560,
           "resizable": false,
           "children": [
             {
-              "id": "wall-top",
+              "id": "queue-top",
               "type": "block",
               "size": {
                 "px": 42
@@ -145,20 +41,85 @@
               "content": {
                 "mod": "fleet",
                 "props": {
-                  "view": "top",
-                  "wall": true
+                  "view": "top"
                 }
               }
             },
             {
-              "id": "wall-cards",
+              "id": "queue",
               "type": "block",
               "content": {
                 "mod": "fleet",
                 "props": {
-                  "view": "wall"
+                  "view": "queue"
                 }
               }
+            }
+          ]
+        },
+        {
+          "id": "stage",
+          "type": "column",
+          "resizable": false,
+          "children": [
+            {
+              "id": "stage-head",
+              "type": "block",
+              "size": {
+                "px": 42
+              },
+              "window_drag": true,
+              "content": {
+                "mod": "fleet",
+                "props": {
+                  "view": "head"
+                }
+              }
+            },
+            {
+              "id": "stage-body",
+              "type": "stack",
+              "active": "main",
+              "children": [
+                {
+                  "id": "main",
+                  "type": "block",
+                  "background": "border",
+                  "content": {
+                    "tab": "active",
+                    "pane": {
+                      "gap": 1,
+                      "background": "background",
+                      "border": {
+                        "width": 1,
+                        "color": "background"
+                      },
+                      "focus": {
+                        "width": 1,
+                        "color": "accent"
+                      },
+                      "veil": 0.15,
+                      "header": {
+                        "content": {
+                          "mod": "sheet-pane"
+                        },
+                        "program_background": true,
+                        "height": 32
+                      }
+                    }
+                  }
+                },
+                {
+                  "id": "detail",
+                  "type": "block",
+                  "content": {
+                    "mod": "fleet",
+                    "props": {
+                      "view": "detail"
+                    }
+                  }
+                }
+              ]
             }
           ]
         }
@@ -168,7 +129,7 @@
       "id": "timeline",
       "type": "block",
       "size": {
-        "px": 158
+        "px": 178
       },
       "min": 120,
       "max": 320,
