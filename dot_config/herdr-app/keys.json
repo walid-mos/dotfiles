@@ -74,5 +74,11 @@
     "cmd-left": "send:\u0001",
     "cmd-right": "send:\u0005",
     "cmd-backspace": "send:\u0015"
+  },
+  "layout:main": {
+    "cmd-shift-l": "layout.switch:fleet"
+  },
+  "layout:fleet": {
+    "cmd-shift-l": "layout.switch:main"
   }
 }
