@@ -1,0 +1,184 @@
+{
+  "id": "root",
+  "type": "column",
+  "title": "Fleet",
+  "titlebar": "none",
+  "traffic_lights": [
+    12,
+    14
+  ],
+  "background": "chrome",
+  "terminal_padding": [
+    6,
+    18
+  ],
+  "children": [
+    {
+      "id": "views",
+      "type": "stack",
+      "active": "focus",
+      "children": [
+        {
+          "id": "focus",
+          "type": "row",
+          "divider": {
+            "width": 1,
+            "color": "border"
+          },
+          "children": [
+            {
+              "id": "sidebar",
+              "type": "column",
+              "size": {
+                "px": 384
+              },
+              "min": 280,
+              "max": 560,
+              "resizable": false,
+              "children": [
+                {
+                  "id": "queue-top",
+                  "type": "block",
+                  "size": {
+                    "px": 42
+                  },
+                  "window_drag": true,
+                  "content": {
+                    "mod": "fleet",
+                    "props": {
+                      "view": "top"
+                    }
+                  }
+                },
+                {
+                  "id": "queue",
+                  "type": "block",
+                  "content": {
+                    "mod": "fleet",
+                    "props": {
+                      "view": "queue"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "id": "stage",
+              "type": "column",
+              "resizable": false,
+              "children": [
+                {
+                  "id": "stage-head",
+                  "type": "block",
+                  "size": {
+                    "px": 42
+                  },
+                  "window_drag": true,
+                  "content": {
+                    "mod": "fleet",
+                    "props": {
+                      "view": "head"
+                    }
+                  }
+                },
+                {
+                  "id": "stage-body",
+                  "type": "stack",
+                  "active": "main",
+                  "children": [
+                    {
+                      "id": "main",
+                      "type": "block",
+                      "background": "border",
+                      "content": {
+                        "tab": "active",
+                        "pane": {
+                          "gap": 1,
+                          "background": "background",
+                          "border": {
+                            "width": 1,
+                            "color": "background"
+                          },
+                          "focus": {
+                            "width": 1,
+                            "color": "accent"
+                          },
+                          "veil": 0.15,
+                          "header": {
+                            "content": {
+                              "mod": "sheet-pane"
+                            },
+                            "program_background": true,
+                            "height": 32
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "id": "detail",
+                      "type": "block",
+                      "content": {
+                        "mod": "fleet",
+                        "props": {
+                          "view": "detail"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "wall",
+          "type": "column",
+          "resizable": false,
+          "children": [
+            {
+              "id": "wall-top",
+              "type": "block",
+              "size": {
+                "px": 42
+              },
+              "window_drag": true,
+              "content": {
+                "mod": "fleet",
+                "props": {
+                  "view": "top",
+                  "wall": true
+                }
+              }
+            },
+            {
+              "id": "wall-cards",
+              "type": "block",
+              "content": {
+                "mod": "fleet",
+                "props": {
+                  "view": "wall"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "timeline",
+      "type": "block",
+      "size": {
+        "px": 158
+      },
+      "min": 120,
+      "max": 320,
+      "content": {
+        "mod": "fleet",
+        "props": {
+          "view": "timeline",
+          "poll": true
+        }
+      }
+    }
+  ]
+}

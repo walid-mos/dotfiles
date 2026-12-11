@@ -1,0 +1,8 @@
+{ "place": "none",
+  "palette": [
+    { "title": "Fleet: Focus or Wall", "command": "fleet.view", "words": "wall focus cards queue" },
+    { "title": "Fleet: machines", "command": "fleet.machines", "words": "machine filter pot vm" },
+    { "title": "Fleet: next item", "command": "fleet.next", "words": "queue down" },
+    { "title": "Fleet: previous item", "command": "fleet.prev", "words": "queue up" },
+    { "title": "Fleet: ask the machines now", "command": "fleet.refresh", "words": "refresh poll pots" }
+  ] }
