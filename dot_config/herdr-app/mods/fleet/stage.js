@@ -9,7 +9,7 @@ import * as transcript from "./transcript.js";
 import { LABEL, MICRO, SMALL, TEXT, button, icon, identity, lines, mark, meter, mono, pill, spinner, tint } from "./ui.js";
 
 // The feed is read as a column of text, however wide the stage is.
-const COLUMN = 1040, TIME = 44, TOOL = 84;
+const TIME = 44, TOOL = 84;
 
 const rowsOf = m => m.sections.flatMap(s => s.rows);
 const potOf = (m, pick) => m.data.machines[pick.machine] ?? null;
@@ -216,7 +216,7 @@ class Feed {
       .child(div().text_size(MICRO).font_medium().text_color(t.dim).child("It was told"))
       .child(div().text_size(SMALL).line_height("18px").child(written(t, s.text, 480)));
     else body = div().flex_1().min_w(0).pl(10).border_l(2).border_color(t.border).text_size(SMALL).line_height("18px").text_color(t.muted).child(cut(prose(s.text), 360));
-    return h_flex().flex_none().max_w(COLUMN).gap(10).items_start().pt(under ? 2 : s.k === "call" && follows ? 5 : 12)
+    return h_flex().flex_none().gap(10).items_start().pt(under ? 2 : s.k === "call" && follows ? 5 : 12)
       .child(div().w(TIME).flex_none().text_size(LABEL).line_height("18px").text_color(t.dim).child(time))
       .child(body);
   }
@@ -229,7 +229,7 @@ class Feed {
     if (!s.found) return note(t, "The Pot's records hold no conversation for it.");
     return v_flex().flex_1().min_h(0)
       .when(Boolean(s.brief), el => el.child(h_flex().flex_none().px(20).pt(14).pb(4)
-        .child(h_flex().flex_1().min_w(0).max_w(COLUMN).px(12).py(9).gap(10).items_start().rounded(8).bg(t.surface).border(1).border_color(t.border)
+        .child(h_flex().flex_1().min_w(0).px(12).py(9).gap(10).items_start().rounded(8).bg(t.surface).border(1).border_color(t.border)
           .child(div().w(TIME - 12).flex_none().text_size(MICRO).line_height("18px").font_medium().text_color(t.dim).child("Brief"))
           .child(div().flex_1().min_w(0).text_size(SMALL).line_height("18px").text_color(t.muted).child(written(t, s.brief, 420))))))
       .child(s.steps.length

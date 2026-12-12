@@ -167,7 +167,7 @@ export function model(now = Date.now()) {
   const finished = {};
   for (const k of d.exits) (finished[k.address.includes("/") ? k.address.split("/")[0] : self] ??= []).push(k);
   return { ...build({ now, self, machines: names, links: d.links, spaces: spaces(), agents: agents(), terminals: terminals(), panes: panes(),
-    finished, pots: d.machines, errors: d.errors, seen: shared("fleet.seen") ?? {}, pick: picked(), filter: shared("fleet.machine") ?? null,
+    finished, pots: d.machines, errors: d.errors, seen: shared("fleet.seen") ?? {}, read: shared("fleet.read") ?? [], pick: picked(), filter: shared("fleet.machine") ?? null,
     kind: shared("fleet.kind") ?? null }), self, names, data: d };
 }
 
@@ -213,7 +213,12 @@ export function open(pick) {
     const latest = failed(data().machines[pick.machine], data().errors, since).at(-1);
     if (latest && latest.at > (seen[pick.machine] ?? 0)) setShared("fleet.seen", { ...seen, [pick.machine]: latest.at });
     setShared("fleet.pick", { ...pick, since, pane: focused()?.pane ?? null });
-  } else setShared("fleet.pick", { ...pick, pane: focused()?.pane ?? null });
+  } else {
+    // Opening a child that ended is what takes it out of Finished.
+    const child = pick.type === "child" ? data().machines[pick.machine]?.children?.find(c => c.id === pick.id) : null;
+    if (child && child.state !== "working") markRead([`${pick.machine}/${pick.id}`]);
+    setShared("fleet.pick", { ...pick, pane: focused()?.pane ?? null });
+  }
   showStage("detail");
 }
 
@@ -247,6 +252,15 @@ export function dismiss(names) {
   setShared("fleet.seen", seen);
   const pick = picked();
   if (pick?.type === "errors" && names.includes(pick.machine)) { setShared("fleet.pick", null); showStage("main"); }
+}
+
+/**
+ * Takes ended children ("machine/childId") out of Finished. The list keeps only the children the Pots still report,
+ * so it does not grow.
+ */
+export function markRead(keys) {
+  const known = new Set(Object.entries(data().machines).flatMap(([name, m]) => (m.children ?? []).map(c => `${name}/${c.id}`)));
+  setShared("fleet.read", [...new Set([...(shared("fleet.read") ?? []), ...keys])].filter(key => known.has(key)));
 }
 
 /** Moves the pick to the next or the previous row that opens something. */

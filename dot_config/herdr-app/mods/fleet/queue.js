@@ -2,7 +2,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { keys, run, setAgentOrder, setShared, shared, window } from "herdr";
-import { currentId, dismiss, model, open } from "./store.js";
+import { currentId, dismiss, markRead, model, open } from "./store.js";
 import { LABEL, MICRO, SMALL, action, control, icon, row, shortcut, tint } from "./ui.js";
 
 const TONE = { blocked: "blocked", error: "blocked", working: "working", done: "done" };
@@ -57,6 +57,8 @@ export class Queue {
     for (const s of m.sections.filter(s => s.rows.length)) {
       const shut = folded.has(s.key);
       const wakes = s.rows.filter(r => r.id.startsWith("e:"));
+      // The ended children in Finished, which a click clears; the stage keeps the one it shows.
+      const ended = s.key === "done" ? s.rows.filter(r => r.kind === "child").map(r => r.id.slice(2)) : [];
       out.push(h_flex().id(`section-${s.key}`).flex_none().h(26).mt(out.length ? 8 : 0).pl(8).pr(5).gap(7).items_center().rounded(7).cursor_pointer().text_size(LABEL)
         .hover(x => x.bg(t.hover)).tooltip(shut ? `Show ${s.label}` : `Hide ${s.label}`)
         .on_click(() => setShared("fleet.folded", shut ? [...folded].filter(key => key !== s.key) : [...folded, s.key]))
@@ -64,6 +66,7 @@ export class Queue {
         .child(div().text_color(t.dim).child(String(s.count)))
         .child(div().flex_1())
         .when(wakes.length > 0, el => el.child(action(t, "seen-all", "check-check", "Mark every failed wake seen", () => dismiss(wakes.map(r => r.machine)))))
+        .when(ended.length > 0, el => el.child(action(t, "read-all", "check-check", "Clear the finished children", () => markRead(ended))))
         .when(shut, el => el.child(h_flex().size(20).flex_none().items_center().justify_center().child(icon("chevron-right", 13).text_color(t.dim)))));
       if (shut) continue;
       for (const r of s.rows) {

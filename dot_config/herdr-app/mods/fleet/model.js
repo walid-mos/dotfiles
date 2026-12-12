@@ -67,6 +67,7 @@ const nest = (nodes, lead = []) => nodes.flatMap((n, i) => {
 /**
  * input: { now, self, machines: [name], links: {name: {state, since_ms, why}}, spaces, agents, terminals, panes,
  *          finished: {name: [terminal]}, pots: {name: pot}, errors: {traceId: {serious, text}}, seen: {name: ms},
+ *          read: ["machine/childId"] (the ended children opened or cleared),
  *          pick (what the stage shows, or null), filter (a machine, or null), kind (a group, or null) }
  * A row is one line: { id, machine, s (state), t (title), sub (what follows the title, when there is room),
  * warn (sub is a problem), meta (right-hand text), tip (what a hover says), d (depth), lines (its tree lines), faded,
@@ -74,7 +75,8 @@ const nest = (nodes, lead = []) => nodes.flatMap((n, i) => {
  * "terminals" | null), program (what draws its icon), chip (a child's id), count (a figure after the title), pick }.
  */
 export function build(input) {
-  const { now, self, machines, links, spaces, agents, terminals, panes, finished, pots, errors, seen, pick: shown = null, filter, kind = null } = input;
+  const { now, self, machines, links, spaces, agents, terminals, panes, finished, pots, errors, seen, read = [], pick: shown = null, filter, kind = null } = input;
+  const opened = new Set(read);
   const from = now - PAST;
   const tabs = new Map(spaces.flatMap(space => space.tabs.map(tab => [tab.id, { space: space.name, tab: tab.name }])));
   const paneOf = new Map(panes.filter(p => p.terminal).map(p => [p.terminal, p]));
@@ -218,10 +220,13 @@ export function build(input) {
     }
     if (pot.error) put("error", "pots", { id: `x:${name}`, machine: name, s: "error", kind: "error", t: name, sub: `no update since ${clock(pot.fastAt ?? now)}`, meta: "", tip: pot.error, pick: potPick });
 
-    // Children that ended since the timeline's start. The runs a routine starts are on the timeline only.
+    // Children that ended since the timeline's start and were not opened or cleared yet; the one the stage shows stays.
+    // The runs a routine starts are on the timeline only.
     const routine = new Set((pot.routines ?? []).map(r => r.name));
     for (const c of children) {
       if (c.state === "working" || c.age === null || c.age * 1000 > PAST || routine.has(c.title)) continue;
+      const shownNow = shown?.type === "child" && shown.machine === name && shown.id === c.id;
+      if (opened.has(`${name}/${c.id}`) && !shownNow) continue;
       put("done", "pots", { id: `c:${name}/${c.id}`, machine: name, s: c.state === "stopped" ? "off" : "done", kind: "child", chip: c.id, t: title(c), sub: name,
         meta: c.ageText, sort: c.age, tip: `Child ${c.id} of ${name} · ${c.state} ${c.ageText} ago`, pick: { type: "child", machine: name, id: c.id } });
     }
