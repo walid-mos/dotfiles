@@ -1,64 +1,120 @@
-// The pieces every view draws with: the type scale, the state glyph, a line of the queue, a tag, a button, a meter.
-import { div, svg } from "gpui-kit";
+// The pieces every view draws with: the type scale, what a row stands for (its icon), its state mark, a line of the
+// queue, a pill, a button, a meter.
+import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { settings } from "herdr";
 
-// Three text sizes for the whole window: what is read first, what supports it, and labels. Nothing is smaller.
-export const TEXT = 13, SMALL = 12, LABEL = 11.5;
+// The text sizes of the whole window: what is read first, what supports it, labels, and the figures inside a pill.
+export const TEXT = 13, SMALL = 12, LABEL = 11.5, MICRO = 10.5;
 const SUB = 64;
 
-export const icon = (name, size = 13) => svg(`mods/fleet/${name}.svg`).size(size).flex_none();
+export const icon = (name, size = 14) => svg(`mods/fleet/${name}.svg`).size(size).flex_none();
+export const spinner = (t, size = 12) => svg("mods/fleet/spinner.svg").size(size).flex_none().text_color(t.working).spin(1100);
 /** A theme colour (#rrggbb) at an opacity. */
 export const tint = (color, alpha) => `${color.slice(0, 7)}${Math.round(alpha * 255).toString(16).padStart(2, "0")}`;
 export const mono = () => settings().font ?? "JetBrains Mono";
 /** Clicks on a control must not drag the window. */
 export const control = el => el.cursor_pointer().on_mouse_down("left", (_e, cx) => cx.stop_propagation());
 
-// A ring that turns (working), a dot (needs you), a triangle (error), a check (finished), a cross (exited with an
-// error), a square (a program running), a dashed ring (unknown), a ring (quiet).
-export function glyph(t, s) {
+/**
+ * The state of a row, on its right: a ring that turns (working), a dot (needs you), a triangle (error), a check
+ * (finished), a cross (exited with an error), a small dot (a program running), a dashed ring (unknown), a ring (quiet).
+ */
+export function mark(t, s) {
   const slot = h_flex().size(14).flex_none().items_center().justify_center();
   switch (s) {
-    case "working": return slot.child(svg("mods/fleet/spinner.svg").size(12).text_color(t.working).spin(1100));
-    case "blocked": return slot.child(div().size(9).rounded_full().bg(t.blocked));
-    case "error": return slot.child(svg("mods/fleet/triangle.svg").size(12).text_color(t.blocked));
-    case "done": return slot.child(svg("mods/fleet/check.svg").size(13).text_color(t.done));
-    case "exit": return slot.child(svg("mods/fleet/x.svg").size(11).text_color(t.blocked));
-    case "run": return slot.child(div().size(7).rounded(2).bg(t.ansi4));
-    case "off": return slot.child(div().size(9).rounded_full().border(1.5).border_dashed().border_color(t.dim));
-    default: return slot.child(div().size(9).rounded_full().border(1.5).border_color(t.dim));
+    case "working": return slot.child(spinner(t));
+    case "blocked": return slot.child(div().size(8).rounded_full().bg(t.blocked));
+    case "error": return slot.child(icon("alert", 13).text_color(t.blocked));
+    case "done": return slot.child(icon("check", 13).text_color(t.done));
+    case "exit": return slot.child(icon("x", 11).text_color(t.blocked));
+    case "run": return slot.child(div().size(6).rounded_full().bg(t.ansi4));
+    case "off": return slot.child(div().size(8).rounded_full().border(1.5).border_dashed().border_color(t.dim));
+    default: return slot.child(div().size(8).rounded_full().border(1.5).border_color(t.dim));
   }
 }
 
 /**
- * One line of the queue: its state, its title, what follows the title when there is room, and one figure on the
- * right. The title keeps its width first; the rest of what the row knows is its hover text.
+ * What a row stands for, on its left: a Pot (the bot), one of its children (its id), a failed wake (the warning),
+ * an unreachable machine, or the program a terminal runs (an agent's own mark, a shell).
  */
-export function row(t, r, { current = false, onClick = null } = {}) {
-  const nested = r.d === 2;
-  return h_flex().id(`row-${r.id}`).relative().flex_none().h(nested ? 26 : 30).pl(8 + r.d * 20).pr(8).gap(8).items_center().rounded(7).overflow_hidden()
-    .text_size(nested ? SMALL : TEXT)
+export function identity(t, r) {
+  if (r.chip) return h_flex().h(17).px(5).flex_none().items_center().rounded(5).bg(tint(t.accent, 0.14)).text_color(t.accent)
+    .font_family(mono()).text_size(MICRO).font_medium().child(r.chip);
+  const slot = h_flex().size(18).flex_none().items_center().justify_center();
+  if (r.kind === "pot") return slot.child(icon("bot", 16).text_color(t.accent));
+  if (r.kind === "error") return slot.child(icon("alert", 15).text_color(t.blocked));
+  if (r.kind === "machine") return slot.child(icon("ban", 14).text_color(t.dim));
+  const p = r.program;
+  if (p?.icon) return slot.child(p.tint ? svg(p.icon).size(15).flex_none().text_color(r.kind === "agent" ? t.foreground : t.muted) : image(p.icon).size(15).flex_none());
+  return slot.child(icon("terminal", 14).text_color(t.muted));
+}
+
+// One column of the lines that tie a row to what started it: "│" passes by, "├" and "└" reach the row.
+const branch = (t, line, height) => div().relative().w(18).h(height).flex_none()
+  .when(line === "│" || line === "├", el => el.child(div().absolute().left(8).top(0).bottom(0).border_l(1.5).border_color(t.input)))
+  .when(line === "├" || line === "└", el => el.child(div().absolute().left(8).top(0).w(9).h(height / 2).border_l(1.5).border_b(1.5).rounded_bl(6).border_color(t.input)));
+
+/** A count beside a title: how many failed wakes a row stands for. */
+export const count = (t, n, color) => h_flex().h(16).min_w(16).px(5).flex_none().items_center().justify_center().rounded_full()
+  .bg(tint(color, 0.15)).text_color(color).text_size(MICRO).font_semibold().child(String(n));
+
+/** A small icon button inside a row or a heading; its click does not reach what is under it. */
+export const action = (t, id, name, tip, onClick) => h_flex().id(id).size(20).flex_none().items_center().justify_center().rounded(5).cursor_pointer()
+  .text_color(t.muted).hover(s => s.bg(tint(t.foreground, 0.1)).text_color(t.foreground)).tooltip(tip)
+  .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+  .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
+  .child(icon(name, 13));
+
+/**
+ * One line of the queue: what it is, its title, what follows the title when there is room, one figure and its state
+ * on the right. The title keeps its width first; the rest of what the row knows is its hover text. `actions` take
+ * the figure's place (while the pointer is on the row).
+ */
+export function row(t, r, { current = false, onClick = null, onHover = null, actions = null } = {}) {
+  const small = r.kind === "worker";
+  const height = small ? 26 : 30;
+  const quiet = !current && (small || r.kind === "terminal" || r.kind === "machine" || r.s === "idle" || r.s === "off");
+  return h_flex().id(`row-${r.id}`).relative().flex_none().h(height).px(8).gap(7).items_center().rounded(7).overflow_hidden()
+    .text_size(small ? SMALL : TEXT)
     .when(Boolean(r.tip), el => el.tooltip(r.tip))
     .when(Boolean(r.faded), el => el.opacity(0.5))
     .when(current, el => el.bg(t.selected).child(div().absolute().left(0).top(0).bottom(0).w(2).bg(t.accent)))
     .when(Boolean(onClick), el => el.cursor_pointer().on_click(onClick).when(!current, x => x.hover(s => s.bg(t.hover))))
-    .child(glyph(t, r.s))
-    .child(div().min_w(0).truncate().text_color(nested ? t.muted : t.foreground).child(r.t))
+    .when(Boolean(onHover), el => el.on_hover(onHover))
+    .children((r.lines ?? []).map(line => branch(t, line, height)))
+    .child(identity(t, r))
+    .child(div().min_w(0).truncate().text_color(quiet ? t.muted : t.foreground).when(r.kind === "pot", el => el.font_medium()).child(r.t))
+    .when(Boolean(r.count), el => el.child(count(t, r.count, t.blocked)))
     // What follows the title shows only when at least SUB px are left for it. With less it wraps to a second line,
     // which the row's height hides: no stub of two letters.
     .child(h_flex().flex_1().min_w(0).h_full().flex_wrap().content_start().items_center().overflow_hidden()
       .child(div().w(0).h_full())
-      .child(div().flex_grow(1).flex_basis(SUB).min_w(SUB).truncate().text_size(SMALL).text_color(r.warn ? t.blocked : t.muted).child(r.sub ?? "")))
-    .when(Boolean(r.meta), el => el.child(div().flex_none().text_size(SMALL).text_color(t.dim).child(r.meta)));
+      .child(div().flex_grow(1).flex_basis(SUB).min_w(SUB).truncate().text_size(SMALL).text_color(r.warn ? t.blocked : t.dim).child(r.sub ?? "")))
+    .when(Boolean(actions), el => el.children(actions))
+    .when(!actions && Boolean(r.meta), el => el.child(div().flex_none().text_size(SMALL).text_color(t.dim).child(r.meta)))
+    // A failed wake's warning is already its icon.
+    .child(r.kind === "error" ? div().w(0) : mark(t, r.s));
 }
 
-export const tag = (t, text) => h_flex().h(22).max_w(280).px(8).flex_none().items_center().rounded(6).bg(t.chrome).text_color(t.muted).text_size(SMALL)
-  .child(div().min_w(0).truncate().child(text));
+/** A state in words, in its colour: "Working · 5 min", "Finished 2 h ago". */
+export const pill = (t, text, color, lead = null) => h_flex().h(20).px(8).gap(5).flex_none().items_center().rounded_full().whitespace_nowrap()
+  .bg(tint(color, 0.13)).text_color(color).text_size(LABEL).font_medium().when(Boolean(lead), el => el.child(lead)).child(text);
 
-export const button = (t, id, label, glyphName, onClick, danger = false) => control(h_flex().id(id).h(26).px(10).gap(6).flex_none().items_center().rounded(6)
-  .border(1).border_color(danger ? t.blocked : t.border).bg(t.surface).text_size(SMALL).text_color(danger ? t.blocked : t.foreground)
-  .hover(s => s.bg(t.hover)).on_click(onClick))
-  .when(Boolean(glyphName), el => el.child(icon(glyphName, 13))).child(label);
+export const button = (t, id, label, glyphName, onClick, danger = false) => control(h_flex().id(id).h(26).px(9).gap(6).flex_none().items_center().rounded(6)
+  .border(1).border_color(danger ? tint(t.blocked, 0.45) : t.border).text_size(SMALL).text_color(danger ? t.blocked : t.foreground)
+  .hover(s => s.bg(danger ? tint(t.blocked, 0.1) : t.hover)).on_click(onClick))
+  .when(Boolean(glyphName), el => el.child(icon(glyphName, 13).text_color(danger ? t.blocked : t.muted))).child(label);
+
+/** A key combination as the keyboard writes it: "cmd-shift-p" is "⇧⌘P" on a Mac, "Ctrl+Shift+P" elsewhere. */
+export function shortcut(keys, mac) {
+  const parts = keys.split("-");
+  const key = parts.pop();
+  const name = key.length === 1 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1);
+  if (!mac) return [...parts.map(p => (p === "cmd" ? "Super" : p[0].toUpperCase() + p.slice(1))), name].join("+");
+  const SIGN = { ctrl: "⌃", alt: "⌥", shift: "⇧", cmd: "⌘" };
+  return [...Object.keys(SIGN).filter(p => parts.includes(p)).map(p => SIGN[p]), name].join("");
+}
 
 /** A share of a whole, as a short bar: calm, then amber from 70 %, then red from 90 %. */
 export const meter = (t, share) => div().w(34).h(5).flex_none().rounded(3).overflow_hidden().bg(t.border)

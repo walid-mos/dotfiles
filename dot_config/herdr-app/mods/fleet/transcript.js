@@ -3,7 +3,8 @@
 // when they change, sqlite3 or `parse` fails and the view says so. Pure: the caller runs the script on the machine.
 
 const STEPS = 40;
-const TEXT = 700;
+// How much of a step's text is read: what the agent said is kept long, the view shows its last answer whole.
+const TEXT = 700, SAID = 6000;
 
 /** The shell script that prints a conversation's brief and last steps. `child`: "c12", or null for the main agent. */
 export function script(database, child) {
@@ -21,7 +22,8 @@ select ${conversation} as id;
 select substr(json_extract(record, '$.model[0].content'), 1, 6000) as text from pi_entries
   where ${child === null ? "0" : "1"} and id = (select min(id) from pi_entries where conversation_id = ${conversation});
 .print @@steps
-select id, role, kind, tool, failed, at, case when failed then substr(body, -${TEXT}) else substr(body, 1, ${TEXT}) end as text from (
+select id, role, kind, tool, failed, at, case when failed then substr(body, -${TEXT})
+  when role = 'assistant' and kind = 'text' then substr(body, 1, ${SAID}) else substr(body, 1, ${TEXT}) end as text from (
   select e.id as id, m.key as message, c.key as part, json_extract(m.value, '$.role') as role, json_extract(c.value, '$.type') as kind,
     coalesce(json_extract(c.value, '$.name'), json_extract(m.value, '$.toolName')) as tool,
     coalesce(json_extract(c.value, '$.text'), json_extract(c.value, '$.thinking'), json_extract(c.value, '$.arguments.command'),

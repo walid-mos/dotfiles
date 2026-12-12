@@ -2,11 +2,13 @@
 // what is picked, and the commands the views run.
 import { agents, exec, focused, hc, layout, machines, panes, run, setShared, shared, spaces, terminals, window } from "herdr";
 import * as pots from "./pots.js";
-import { PAST, build } from "./model.js";
+import { PAST, build, failed, rowId } from "./model.js";
 
 const DATA = "fleet.data", VERSION = 3;
 // How often each machine is asked: its bots and children, then the slower listings (wakes, routines, context).
 const FAST = 30000, SLOW = 300000, RECHECK = 3600000;
+// How often the poller looks at whether a round is due: a window that shows again is asked about without a long wait.
+const TICK = 5000;
 const WAKES = 70, BATCH = 8;
 
 const empty = () => ({ v: VERSION, self: null, error: null, links: {}, machines: {}, errors: {}, exits: [] });
@@ -40,11 +42,13 @@ export class Poller {
   constructor(cx) {
     this.running = new Set();
     this.live = null;
-    cx.timer.every(FAST, cx => { if (visible()) this.poll(cx); });
+    this.asked = 0;
+    cx.timer.every(TICK, cx => { if (visible() && Date.now() - this.asked >= FAST) this.poll(cx); });
     this.poll(cx);
   }
 
   poll(cx) {
+    this.asked = Date.now();
     cx.spawn(async () => {
       try {
         await this.links();
@@ -163,12 +167,17 @@ export function model(now = Date.now()) {
   const finished = {};
   for (const k of d.exits) (finished[k.address.includes("/") ? k.address.split("/")[0] : self] ??= []).push(k);
   return { ...build({ now, self, machines: names, links: d.links, spaces: spaces(), agents: agents(), terminals: terminals(), panes: panes(),
-    finished, pots: d.machines, errors: d.errors, seen: shared("fleet.seen") ?? {}, filter: shared("fleet.machine") ?? null }), self, names, data: d };
+    finished, pots: d.machines, errors: d.errors, seen: shared("fleet.seen") ?? {}, pick: picked(), filter: shared("fleet.machine") ?? null,
+    kind: shared("fleet.kind") ?? null }), self, names, data: d };
 }
 
 const find = (node, id) => { if (node?.id === id) return node; for (const child of node?.children ?? []) { const hit = find(child, id); if (hit) return hit; } return null; };
 const showStage = name => { if (find(layout(), "stage-body")?.active !== name) run("layout.select", { stack: "stage-body", child: name }); };
 export const visible = () => window()?.visible !== false;
+
+/** The timeline is a block of the layout: Herdr keeps whether it is shown, with the layout's other clicks. */
+export const timelineShown = () => { const node = find(layout(), "timeline"); return Boolean(node) && !node.hidden; };
+export const toggleTimeline = () => run("layout.toggle", { id: "timeline" });
 
 /** Where a Pot keeps its records on its machine, or null while its status has not said. */
 export function database(pot) {
@@ -176,8 +185,15 @@ export function database(pot) {
   return home && bot ? `${home}/bots/${bot}/bot.sqlite` : null;
 }
 
-/** What the stage shows that is not a terminal: { type: "pot" | "child" | "errors", machine, id?, at?, pane }. */
+/**
+ * What the stage shows that is not a terminal: { type: "pot" | "child" | "errors", machine, id?, at?, since?, pane }.
+ * For "errors", `id` and `at` are the failed wake whose trace is shown and `since` is where the list starts: the time
+ * up to which the Pot's failed wakes were seen before these were opened.
+ */
 export const picked = () => shared("fleet.pick") ?? null;
+
+/** The row of what the stage shows: the picked Pot, child or failed wakes, else the focused terminal. */
+export const currentId = () => { const pick = picked(); return pick ? rowId(pick) : focused()?.terminal ? `t:${focused().terminal}` : null; };
 
 /** Opens what a row stands for. A terminal goes to Herdr's own tab view; the rest to the detail view. */
 export function open(pick) {
@@ -189,7 +205,15 @@ export function open(pick) {
     run("pane.focus", { pane: pick.pane });
     return;
   }
-  setShared("fleet.pick", { ...pick, pane: focused()?.pane ?? null });
+  if (pick.type === "errors") {
+    // Opening a Pot's failed wakes is what marks them seen. Another wake of the list keeps where the list starts.
+    const before = picked();
+    const seen = shared("fleet.seen") ?? {};
+    const since = before?.type === "errors" && before.machine === pick.machine ? before.since ?? 0 : seen[pick.machine] ?? 0;
+    const latest = failed(data().machines[pick.machine], data().errors, since).at(-1);
+    if (latest && latest.at > (seen[pick.machine] ?? 0)) setShared("fleet.seen", { ...seen, [pick.machine]: latest.at });
+    setShared("fleet.pick", { ...pick, since, pane: focused()?.pane ?? null });
+  } else setShared("fleet.pick", { ...pick, pane: focused()?.pane ?? null });
   showStage("detail");
 }
 
@@ -213,18 +237,23 @@ export function shell(machine, self, command) {
   else run("space.new", { name: machine, machine: machine === self ? "" : machine, ...(command ? { tab: command, ...program } : {}) });
 }
 
-export function markSeen(machine, at) {
-  setShared("fleet.seen", { ...(shared("fleet.seen") ?? {}), [machine]: at });
-  setShared("fleet.pick", null);
-  showStage("main");
+/** Marks the failed wakes of these machines seen without opening them; the stage leaves the ones it was showing. */
+export function dismiss(names) {
+  const seen = { ...(shared("fleet.seen") ?? {}) };
+  for (const name of names) {
+    const latest = failed(data().machines[name], data().errors, seen[name] ?? 0).at(-1);
+    if (latest) seen[name] = latest.at;
+  }
+  setShared("fleet.seen", seen);
+  const pick = picked();
+  if (pick?.type === "errors" && names.includes(pick.machine)) { setShared("fleet.pick", null); showStage("main"); }
 }
 
 /** Moves the pick to the next or the previous row that opens something. */
 export function step(by) {
   const rows = model().sections.flatMap(s => s.rows).filter(r => r.pick && r.pick.type !== "peek");
   if (!rows.length) return;
-  const pick = picked();
-  const current = pick ? `${pick.type}:${pick.machine}:${pick.id ?? ""}` : `pane:${focused()?.pane}`;
-  const at = rows.findIndex(r => (r.pick.type === "pane" ? `pane:${r.pick.pane}` : `${r.pick.type}:${r.pick.machine}:${r.pick.id ?? ""}`) === current);
+  const current = currentId();
+  const at = rows.findIndex(r => r.id === current);
   open(rows[((at < 0 ? (by > 0 ? -1 : 0) : at) + by + rows.length) % rows.length].pick);
 }

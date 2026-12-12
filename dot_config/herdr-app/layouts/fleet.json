@@ -136,7 +136,23 @@
       "content": {
         "mod": "fleet",
         "props": {
-          "view": "timeline",
+          "view": "timeline"
+        }
+      },
+      "hidden": true
+    },
+    {
+      "id": "bar",
+      "type": "block",
+      "size": {
+        "px": 30
+      },
+      "min": 30,
+      "max": 30,
+      "content": {
+        "mod": "fleet",
+        "props": {
+          "view": "bar",
           "poll": true
         }
       }

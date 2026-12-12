@@ -1,6 +1,7 @@
 { "place": "none",
   "palette": [
     { "title": "Fleet: machines", "command": "fleet.machines", "words": "machine filter pot vm load memory" },
+    { "title": "Fleet: show or hide the timeline", "command": "fleet.timeline", "words": "timeline routines wakes bottom panel" },
     { "title": "Fleet: next item", "command": "fleet.next", "words": "queue down" },
     { "title": "Fleet: previous item", "command": "fleet.prev", "words": "queue up" },
     { "title": "Fleet: ask the machines now", "command": "fleet.refresh", "words": "refresh poll pots" }

@@ -1,12 +1,14 @@
 // The fleet layout's panels: one mod, one copy per region. `props().view` says which region a copy draws:
-// "top", "queue", "head", "detail" or "timeline"; with no view it is the machine menu.
-// The copy with `poll: true` (the timeline's) asks the machines and listens for the mod's commands.
+// "top", "queue", "head", "detail", "timeline" or "bar"; with no view it is the machine menu.
+// The copy with `poll: true` (the bar's, the one region that is always shown) asks the machines and listens for the
+// mod's commands.
 import { View } from "gpui-kit";
 import { checking, exec, nextCommand, notify, props, theme } from "herdr";
+import { Machines, bar, openMachines } from "./bar.js";
 import { Queue, top } from "./queue.js";
 import { Detail, head } from "./stage.js";
-import { Poller, data, step } from "./store.js";
-import { Machines, openMachines, timeline } from "./timeline.js";
+import { Poller, data, step, toggleTimeline } from "./store.js";
+import { timeline } from "./timeline.js";
 
 export default class Fleet extends View {
   init(_props, cx) {
@@ -24,6 +26,7 @@ export default class Fleet extends View {
         try {
           const stop = /^stop\/([^/]+)\/(c\d+)$/.exec(command);
           if (command === "machines") openMachines();
+          else if (command === "timeline") toggleTimeline();
           else if (command === "next") step(1);
           else if (command === "prev") step(-1);
           else if (command === "refresh") this.poller.poll(cx);
@@ -59,7 +62,11 @@ export default class Fleet extends View {
       case "queue": return this.part.render(t);
       case "head": return head(t);
       case "detail": return this.part.render(t, cx);
-      case "timeline": return timeline(t);
+      // The timeline places each routine's name where it has room, which takes its width in pixels.
+      case "timeline": return timeline(t, this.width ?? null).id("fleet-timeline")
+        .on_size_change((size, cx) => { if (size.width !== this.width) { this.width = size.width; cx.notify(); } });
+      // The bar draws before its copy's poller exists only during Herdr's check of the script.
+      case "bar": return bar(t, cx => this.poller?.poll(cx));
       default: return this.part.render(t);
     }
   }
