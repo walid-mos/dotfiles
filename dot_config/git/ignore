@@ -2,3 +2,5 @@
 # A repository that adopts e2e or shares Pi configuration on purpose adds `!.e2e/` or `!.pi/` to its own .gitignore.
 .e2e/
 .pi/
+
+**/.claude/settings.local.json
