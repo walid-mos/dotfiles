@@ -83,7 +83,7 @@ export function row(t, r, { current = false, onClick = null, onHover = null, act
     .when(Boolean(onClick), el => el.cursor_pointer().on_click(onClick).when(!current, x => x.hover(s => s.bg(t.hover))))
     .when(Boolean(onHover), el => el.on_hover(onHover));
   if (r.kind === "folder" && r.icon === "folder") return base(24, 6).mt(6).px(8).gap(6).text_size(LABEL)
-    .child(div().flex_none().font_semibold().text_color(t.muted).child(r.t))
+    .child(div().flex_none().text_size(SMALL).font_medium().text_color(t.foreground).child(r.t))
     .child(div().min_w(0).truncate().font_family(mono()).text_size(MICRO).text_color(t.dim).child(r.sub ?? ""))
     .child(div().flex_1())
     .when(r.shut || peek, el => el.child(icon(r.shut ? "chevron-right" : "chevron-down", 11).text_color(t.dim)));

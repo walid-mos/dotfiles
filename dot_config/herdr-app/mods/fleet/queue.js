@@ -84,16 +84,17 @@ export class Queue {
     const out = [];
     if (m.data.error) out.push(div().flex_none().px(8).py(6).text_size(SMALL).text_color(t.blocked).child(`The machines could not be asked: ${m.data.error}`));
     if (m.card) out.push(card(t, m, m.card, holds(m.card, current)));
-    // A section with nothing in it is not drawn: what the queue shows is what there is.
+    // A section with nothing in it is not drawn: what the queue shows is what there is. Its heading reads as a divider
+    // (small capitals, its count, a rule across), so that it is not taken for one of the folder names under it.
     for (const s of shownSections(m)) {
       const wakes = s.action === "seen" ? [...new Set(m.sections.find(x => x.key === s.key).rows.map(r => r.machine))] : [];
       out.push(h_flex().id(`section-${s.fold}`).flex_none().h(26).mt(out.length ? 8 : 0).pl(8).pr(5).gap(7).items_center().rounded(7).cursor_pointer().text_size(LABEL)
         .hover(x => x.bg(t.hover)).tooltip(s.shut ? `Show ${s.label}` : `Hide ${s.label}`)
         .on_click(() => toggleFold(s.fold, s.start))
         .when(s.shut, el => el.child(icon("chevron-right", 12).text_color(t.dim)))
-        .child(div().font_medium().text_color(s.tone ? t[s.tone] : t.muted).child(s.label))
-        .child(div().min_w(0).truncate().text_color(t.dim).child(s.shut && s.note ? s.note : String(s.count)))
-        .child(div().flex_1())
+        .child(div().flex_none().text_size(MICRO).font_semibold().text_color(s.tone ? t[s.tone] : t.muted).child(s.label.toUpperCase()))
+        .child(div().flex_none().max_w(200).truncate().text_size(MICRO).text_color(t.dim).child(s.shut && s.note ? s.note : String(s.count)))
+        .child(div().flex_1().min_w(12).h(1).bg(t.border))
         .when(wakes.length > 0, el => el.child(action(t, `seen-${s.fold}`, "check-check", "Mark these failed wakes seen", () => dismiss(wakes)))));
       for (const r of s.rows) {
         const folder = r.kind === "folder";
