@@ -1,13 +1,12 @@
-// The bar at the bottom of the window: one line that is always there. It shows and hides the timeline, narrows the
-// window to one machine, says what each machine has going, which routine starts next and how fresh all of it is.
-// Its machine button opens the machine menu.
+// The bar at the bottom of the window: one line that is always there. It shows and hides the timeline, opens the
+// machine menu, and says which routine starts next and how fresh all of it is.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { closeOverlay, exec, openOverlay, props, setShared, shared } from "herdr";
+import { closeOverlay, exec, openOverlay, props } from "herdr";
 import * as metrics from "./metrics.js";
 import { clock, span } from "./model.js";
-import { model, timelineShown, toggleTimeline } from "./store.js";
-import { LABEL, SMALL, TEXT, icon, meter, spinner } from "./ui.js";
+import { model, setView, timelineShown, toggleTimeline } from "./store.js";
+import { LABEL, SMALL, TEXT, icon, meter } from "./ui.js";
 
 // The menu: the height of a line, and how often its load and memory are read again while it is open.
 const LINE = 30, SAMPLE = 2000;
@@ -20,43 +19,13 @@ export function openMachines() {
   openOverlay({ mod: "fleet", kind: "popup", width: 640, height: LINE * (count + 1) + 23, at: { x: 8, y: 100000 }, props: { view: "machines" } });
 }
 
-const some = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-
 /** `refresh(cx)`: asks the machines now. */
 export function bar(t, refresh) {
   const m = model();
   const now = Date.now();
-  const filter = shared("fleet.machine") ?? null;
   const shown = timelineShown();
   const hit = el => el.rounded(6).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground));
   const rule = () => div().w(1).h(14).flex_none().mx(4).bg(t.border);
-  const figure = (lead, n, color) => h_flex().gap(4).flex_none().items_center().text_color(color).child(lead).child(div().text_size(LABEL).font_medium().child(String(n)));
-
-  const chip = l => {
-    const on = filter === l.name;
-    const { needs, working, errors } = l.tally;
-    const says = [
-      l.role ? `Pot · ${l.role}` : l.self ? "this computer" : null,
-      l.down ? "unreachable" : null,
-      needs ? some(needs, "needs you", "need you") : null,
-      working ? `${working} working` : null,
-      errors ? `${some(errors, "failed wake", "failed wakes")} not seen` : null,
-      l.due[0] ? `next routine ${l.due[0].name} at ${clock(l.due[0].at)}` : null,
-      on ? "click to show every machine again" : "click to show only this machine",
-    ].filter(Boolean).join(" · ");
-    return hit(h_flex().id(`chip-${l.name}`).h(22).px(7).gap(7).flex_none().items_center().text_size(SMALL).whitespace_nowrap()
-      .text_color(on ? t.foreground : t.muted).tooltip(`${l.name} · ${says}`)
-      .when(on, el => el.bg(t.selected).font_medium())
-      .when(Boolean(filter) && !on, el => el.opacity(0.5))
-      .on_click(() => setShared("fleet.machine", on ? null : l.name)))
-      .when(l.pots, el => el.child(icon("bot", 13).text_color(l.down ? t.dim : t.accent)))
-      .child(l.name)
-      .when(Boolean(l.down), el => el.child(div().size(7).flex_none().rounded_full().border(1.5).border_dashed().border_color(t.dim)))
-      .when(needs > 0, el => el.child(figure(div().size(7).rounded_full().bg(t.blocked), needs, t.blocked)))
-      .when(errors > 0, el => el.child(figure(icon("alert", 12), errors, t.blocked)))
-      .when(working > 0, el => el.child(figure(spinner(t, 11), working, t.working)));
-  };
-
   // How fresh the Pots' part is: the oldest answer among the Pots that can be reached.
   const asked = m.lanes.filter(l => l.pots && !l.down).map(l => m.data.machines[l.name]?.fastAt).filter(Boolean);
   const oldest = asked.length ? Math.min(...asked) : null;
@@ -71,11 +40,10 @@ export function bar(t, refresh) {
       .when(shown, el => el.bg(t.selected))
       .tooltip(shown ? "Hide the timeline" : "Show the timeline: what each machine did and what its routines will start").on_click(toggleTimeline))
       .child(icon("panel", 14)))
-    .child(hit(h_flex().id("machines").h(22).px(7).gap(6).flex_none().items_center().text_color(filter ? t.foreground : t.muted)
-      .tooltip("Show one machine, and each machine's load and memory").on_click(openMachines))
-      .child(div().whitespace_nowrap().child(filter ?? "All machines")).child(icon("chevrons-up-down", 11)))
-    .child(rule())
-    .child(h_flex().flex_1().min_w(0).gap(2).items_center().overflow_hidden().children(m.lanes.map(chip)))
+    .child(hit(h_flex().id("machines").h(22).px(7).gap(6).flex_none().items_center()
+      .tooltip("Each machine's load and memory, and each Pot's context").on_click(openMachines))
+      .child(div().whitespace_nowrap().child("Machines")).child(icon("chevrons-up-down", 11)))
+    .child(div().flex_1())
     .when(Boolean(m.next), el => el.child(h_flex().id("bar-next").h(22).px(7).gap(6).flex_none().items_center().whitespace_nowrap()
       .tooltip(`Next routine, in ${span(m.next.at - now)}: ${m.next.tip}`)
       .child(icon("clock", 13).text_color(t.dim)).child(`${m.next.name} · ${m.next.machine}`).child(div().text_color(t.dim).child(clock(m.next.at))))
@@ -86,9 +54,10 @@ export function bar(t, refresh) {
 }
 
 /**
- * The menu: all machines or one. A machine's line holds what belongs to the machine and to nothing in the queue:
- * how full its Pot's context is, its load and its memory, the last two read again every two seconds while the
- * menu is open (`live` false: never, for Herdr's check of the script).
+ * The menu: a line per machine, with what belongs to the machine and to nothing in the sidebar: how full its Pot's
+ * context is, its load and its memory, the last two read again every two seconds while the menu is open (`live`
+ * false: never, for Herdr's check of the script). A click shows the machine in the sidebar: a Pot's own view, the
+ * agents for the others.
  */
 export class Machines {
   constructor(cx, live) {
@@ -123,26 +92,25 @@ export class Machines {
 
   render(t) {
     const m = model();
-    const filter = shared("fleet.machine") ?? null;
-    const choose = name => { setShared("fleet.machine", name); const id = props()?.overlay; if (id) closeOverlay(id); };
+    const choose = lane => { setView(lane.pots ? lane.name : "agents"); const id = props()?.overlay; if (id) closeOverlay(id); };
     const cell = (id, width, tip, children) => h_flex().id(id).w(width).flex_none().gap(7).items_center().text_size(SMALL).text_color(t.muted)
       .when(Boolean(tip), el => el.tooltip(tip)).children(children);
     const gib = mib => (mib / 1024).toFixed(1);
     const item = (name, lane) => {
       const pot = name && m.data.machines[name]?.pots ? m.data.machines[name] : null;
-      const selected = filter === name;
+      const selected = Boolean(lane) && m.view === (lane.pots ? name : "agents");
       const full = pot?.context ? pot.context.used / pot.context.window : null;
       const sample = name ? this.samples[name] : null, v = sample?.value;
       const unread = sample?.why ? [div().text_color(t.blocked).child("no reading")] : name && !lane?.down ? [div().text_color(t.dim).child("reading")] : [];
       const head = text => [div().text_size(LABEL).text_color(t.dim).child(text)];
-      return h_flex().id(`machine-${name ?? "all"}`).h(LINE).px(9).gap(10).flex_none().items_center().rounded(6).cursor_pointer().whitespace_nowrap()
-        .hover(s => s.bg(t.hover)).on_click(() => choose(name))
+      return h_flex().id(`machine-${name ?? "head"}`).h(LINE).px(9).gap(10).flex_none().items_center().rounded(6).whitespace_nowrap()
+        .when(Boolean(name), el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click(() => choose(lane)))
         .when(selected, el => el.bg(t.selected))
         .when(Boolean(lane?.down), el => el.opacity(0.5))
         .child(h_flex().size(16).flex_none().items_center().justify_center()
-          .child(!name ? (selected ? icon("check", 12) : div()) : lane.pots ? icon("bot", 14).text_color(t.accent) : icon("terminal", 13).text_color(t.muted)))
+          .child(!name ? div() : lane.pots ? icon("bot", 14).text_color(t.accent) : icon("terminal", 13).text_color(t.muted)))
         .child(h_flex().flex_1().min_w(0).gap(7).items_center().when(selected, el => el.font_medium())
-          .child(div().min_w(0).truncate().child(name ?? "All machines"))
+          .child(div().min_w(0).truncate().when(!name, el => el.text_size(LABEL).text_color(t.dim)).child(name ?? "Machine"))
           .when(Boolean(lane?.role), el => el.child(div().min_w(0).truncate().font_normal().text_size(SMALL).text_color(t.dim).child(lane.role)))
           .when(Boolean(lane?.self), el => el.child(div().flex_none().font_normal().text_size(SMALL).text_color(t.dim).child("this computer")))
           .when(Boolean(lane?.down), el => el.child(div().flex_none().font_normal().text_size(SMALL).text_color(t.dim).child("unreachable"))))

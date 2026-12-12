@@ -8,10 +8,9 @@ import { database, followFocus, model, open, picked, shell, visible } from "./st
 import * as transcript from "./transcript.js";
 import { LABEL, MICRO, SMALL, TEXT, button, icon, identity, lines, mark, meter, mono, pill, spinner, tint } from "./ui.js";
 
-// The feed is read as a column of text, however wide the stage is.
+// The feed's time and tool columns.
 const TIME = 44, TOOL = 84;
 
-const rowsOf = m => m.sections.flatMap(s => s.rows);
 const potOf = (m, pick) => m.data.machines[pick.machine] ?? null;
 const childOf = (m, pick) => potOf(m, pick)?.children?.find(c => c.id === pick.id) ?? null;
 const cut = (text, max) => text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
@@ -43,7 +42,7 @@ export function head(t) {
   let lead = null, title = "", status = null, facts = [], actions = [];
   if (!pick) {
     const f = focused();
-    const shown = f?.terminal ? rowsOf(m).find(r => r.id === `t:${f.terminal}`) : null;
+    const shown = f?.terminal ? m.rows.find(r => r.id === `t:${f.terminal}`) : null;
     const pane = panes().find(p => p.pane === f?.pane);
     const space = spaces().find(s => s.id === f?.space);
     const tab = space?.tabs.find(x => x.id === f?.tab);
@@ -56,11 +55,11 @@ export function head(t) {
     facts = [title === place ? null : place, pane?.branch, turn ? `turn ${turn}` : null];
   } else if (pick.type === "pot") {
     const bot = potOf(m, pick)?.status?.bots?.[0];
-    const shown = rowsOf(m).find(r => r.id === `p:${pick.machine}`);
+    const shown = m.rows.find(r => r.id === `p:${pick.machine}`);
     lead = identity(t, { kind: "pot" });
     title = pick.machine;
     // A Pot that works without a child has only its bot's state to add, which says the same.
-    if (shown) status = state(t, shown.s, { working: /child/.test(shown.meta) ? `Working · ${shown.meta}` : "Working", blocked: "Gateway not running", error: "Unreachable", idle: "Quiet" }[shown.s] ?? shown.s);
+    if (shown) status = state(t, shown.s, shown.say);
     facts = [bot?.role, bot?.model, bot ? `channels ${bot.channels.join(", ")}` : null];
     actions = [button(t, "act-chat", "Chat", "message", () => shell(pick.machine, m.self, "pots chat")), shellButton(pick.machine)];
   } else if (pick.type === "child") {
@@ -291,7 +290,7 @@ export class Detail {
 
   // The terminals the picked child started: the rows under it in the queue.
   workers(t, m, pick) {
-    const out = rowsOf(m).filter(r => r.kind === "worker" && r.machine === pick.machine && r.of === pick.id && r.pick);
+    const out = m.rows.filter(r => r.kind === "worker" && r.machine === pick.machine && r.of === pick.id && r.pick);
     if (!out.length) return null;
     return h_flex().flex_none().h(38).px(20).gap(8).items_center().border_b(1).border_color(t.border).text_size(SMALL)
       .child(div().mr(4).text_color(t.dim).child("Terminals"))

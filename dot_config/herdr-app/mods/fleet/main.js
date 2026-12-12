@@ -7,7 +7,7 @@ import { checking, exec, nextCommand, notify, props, theme } from "herdr";
 import { Machines, bar, openMachines } from "./bar.js";
 import { Queue, top } from "./queue.js";
 import { Detail, head } from "./stage.js";
-import { Poller, data, step, toggleTimeline } from "./store.js";
+import { Poller, cycleView, data, step, toggleTimeline } from "./store.js";
 import { timeline } from "./timeline.js";
 
 export default class Fleet extends View {
@@ -29,6 +29,8 @@ export default class Fleet extends View {
           else if (command === "timeline") toggleTimeline();
           else if (command === "next") step(1);
           else if (command === "prev") step(-1);
+          else if (command === "view-next") cycleView(1);
+          else if (command === "view-prev") cycleView(-1);
           else if (command === "refresh") this.poller.poll(cx);
           else if (stop) await this.stop(stop[1], stop[2], cx);
           else console.log("fleet: unknown command", command);

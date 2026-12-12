@@ -2,7 +2,7 @@
 // what is picked, and the commands the views run.
 import { agents, exec, focused, hc, layout, machines, panes, run, setShared, shared, spaces, terminals, window } from "herdr";
 import * as pots from "./pots.js";
-import { PAST, build, failed, rowId } from "./model.js";
+import { PAST, build, failed, holds, rowId } from "./model.js";
 
 const DATA = "fleet.data", VERSION = 3;
 // How often each machine is asked: its bots and children, then the slower listings (wakes, routines, context).
@@ -167,8 +167,37 @@ export function model(now = Date.now()) {
   const finished = {};
   for (const k of d.exits) (finished[k.address.includes("/") ? k.address.split("/")[0] : self] ??= []).push(k);
   return { ...build({ now, self, machines: names, links: d.links, spaces: spaces(), agents: agents(), terminals: terminals(), panes: panes(),
-    finished, pots: d.machines, errors: d.errors, seen: shared("fleet.seen") ?? {}, read: shared("fleet.read") ?? [], pick: picked(), filter: shared("fleet.machine") ?? null,
-    kind: shared("fleet.kind") ?? null }), self, names, data: d };
+    finished, pots: d.machines, errors: d.errors, seen: shared("fleet.seen") ?? {}, pick: picked(), view: shared("fleet.view") ?? null }), self, names, data: d };
+}
+
+/** Shows the agents ("agents") or a Pot (its name) in the sidebar. */
+export const setView = key => setShared("fleet.view", key);
+/** Shows the next view of the switch (`by` 1) or the previous one (-1). */
+export function cycleView(by) {
+  const m = model();
+  const at = m.tabs.findIndex(tab => tab.key === m.view);
+  setView(m.tabs[(at + by + m.tabs.length) % m.tabs.length].key);
+}
+
+/** Whether a section or a folder is folded: as the person left it, else as it starts. */
+export const isShut = (key, start) => (shared("fleet.folds") ?? {})[key] ?? start;
+export const toggleFold = (key, start) => setShared("fleet.folds", { ...(shared("fleet.folds") ?? {}), [key]: !isShut(key, start) });
+
+/**
+ * The shown view's sections that have rows, each with the rows that show (none in a folded section, none in a folded
+ * folder), `shut` as it is now and `start` as it starts.
+ */
+export function shownSections(m) {
+  return m.sections.filter(s => s.rows.length).map(s => {
+    if (isShut(s.fold, s.shut)) return { ...s, start: s.shut, shut: true, rows: [] };
+    const closed = new Set();
+    const rows = s.rows.filter(r => {
+      const hidden = Boolean(r.in) && closed.has(r.in);
+      if (r.kind === "folder" && (hidden || isShut(r.fold, r.shut))) closed.add(r.fold);
+      return !hidden;
+    });
+    return { ...s, start: s.shut, shut: false, rows };
+  });
 }
 
 const find = (node, id) => { if (node?.id === id) return node; for (const child of node?.children ?? []) { const hit = find(child, id); if (hit) return hit; } return null; };
@@ -213,12 +242,7 @@ export function open(pick) {
     const latest = failed(data().machines[pick.machine], data().errors, since).at(-1);
     if (latest && latest.at > (seen[pick.machine] ?? 0)) setShared("fleet.seen", { ...seen, [pick.machine]: latest.at });
     setShared("fleet.pick", { ...pick, since, pane: focused()?.pane ?? null });
-  } else {
-    // Opening a child that ended is what takes it out of Finished.
-    const child = pick.type === "child" ? data().machines[pick.machine]?.children?.find(c => c.id === pick.id) : null;
-    if (child && child.state !== "working") markRead([`${pick.machine}/${pick.id}`]);
-    setShared("fleet.pick", { ...pick, pane: focused()?.pane ?? null });
-  }
+  } else setShared("fleet.pick", { ...pick, pane: focused()?.pane ?? null });
   showStage("detail");
 }
 
@@ -254,20 +278,12 @@ export function dismiss(names) {
   if (pick?.type === "errors" && names.includes(pick.machine)) { setShared("fleet.pick", null); showStage("main"); }
 }
 
-/**
- * Takes ended children ("machine/childId") out of Finished. The list keeps only the children the Pots still report,
- * so it does not grow.
- */
-export function markRead(keys) {
-  const known = new Set(Object.entries(data().machines).flatMap(([name, m]) => (m.children ?? []).map(c => `${name}/${c.id}`)));
-  setShared("fleet.read", [...new Set([...(shared("fleet.read") ?? []), ...keys])].filter(key => known.has(key)));
-}
-
-/** Moves the pick to the next or the previous row that opens something. */
+/** Moves the pick to the next or the previous row of the shown view that opens something, a Pot's card first. */
 export function step(by) {
-  const rows = model().sections.flatMap(s => s.rows).filter(r => r.pick && r.pick.type !== "peek");
+  const m = model();
+  const rows = [...(m.card ? [m.card] : []), ...shownSections(m).flatMap(s => s.rows)].filter(r => r.pick && r.pick.type !== "peek");
   if (!rows.length) return;
   const current = currentId();
-  const at = rows.findIndex(r => r.id === current);
+  const at = rows.findIndex(r => holds(r, current));
   open(rows[((at < 0 ? (by > 0 ? -1 : 0) : at) + by + rows.length) % rows.length].pick);
 }

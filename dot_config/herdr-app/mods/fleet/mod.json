@@ -1,6 +1,8 @@
 { "place": "none",
   "palette": [
-    { "title": "Fleet: machines", "command": "fleet.machines", "words": "machine filter pot vm load memory" },
+    { "title": "Fleet: machines", "command": "fleet.machines", "words": "machine pot vm load memory context" },
+    { "title": "Fleet: next view", "command": "fleet.view-next", "words": "sidebar agents pot switch tab" },
+    { "title": "Fleet: previous view", "command": "fleet.view-prev", "words": "sidebar agents pot switch tab" },
     { "title": "Fleet: show or hide the timeline", "command": "fleet.timeline", "words": "timeline routines wakes bottom panel" },
     { "title": "Fleet: next item", "command": "fleet.next", "words": "queue down" },
     { "title": "Fleet: previous item", "command": "fleet.prev", "words": "queue up" },

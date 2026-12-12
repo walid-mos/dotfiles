@@ -1,8 +1,8 @@
-// Turns what Herdr and the Pots report into what the window shows: the queue's sections and the timeline's lanes.
-// Pure (no Herdr import): every input is passed in.
+// Turns what Herdr and the Pots report into what the window shows: the sidebar's views (the agents of every machine
+// that is not a Pot, then each Pot) and the timeline's lanes. Pure (no Herdr import): every input is passed in.
 import { occurrences } from "./pots.js";
 
-/** The timeline shows this much of the past and of the future; the Finished section covers the same past. */
+/** The timeline shows this much of the past and of the future. */
 export const PAST = 14 * 3600000, FUTURE = 8 * 3600000;
 
 const URGENCY = { blocked: 3, working: 2, done: 1, idle: 0 };
@@ -40,6 +40,25 @@ export function stamp(ms, now) {
   return d.toDateString() === new Date(now).toDateString() ? clock(ms) : `${d.getDate()} ${MONTHS[d.getMonth()]} ${clock(ms)}`;
 }
 
+/** The day a moment is in, as a heading says it: "Today", "Yesterday", "10 Dec". */
+function day(ms, now) {
+  const midnight = at => { const d = new Date(at); d.setHours(0, 0, 0, 0); return d.getTime(); };
+  const back = Math.round((midnight(now) - midnight(ms)) / 86400000);
+  if (back === 0) return "Today";
+  if (back === 1) return "Yesterday";
+  const d = new Date(ms);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+}
+
+/** The folder a terminal works in, as a row names it: "infrastructure"; under a hidden folder, with it: ".pi/agent". */
+export function project(cwd) {
+  if (!cwd) return null;
+  const parts = cwd.split("/").filter(Boolean);
+  if (!parts.length) return "/";
+  const last = parts.at(-1);
+  return parts.length > 1 && parts.at(-2).startsWith(".") ? `${parts.at(-2)}/${last}` : last;
+}
+
 /** The ticket keys a name carries, so a worker terminal finds the child it works for: "api-da-217" and "DA-217 rerun" share "da217". */
 export function tickets(text) {
   const keys = new Set();
@@ -53,7 +72,10 @@ function shortWarn(warn) {
   return m ? `model request failed, tries again in ${m[1]}` : warn;
 }
 
-export const rowId = pick => pick.type === "pot" ? `p:${pick.machine}` : pick.type === "child" ? `c:${pick.machine}/${pick.id}` : pick.type === "errors" ? `e:${pick.machine}` : `t:${pick.terminal}`;
+export const rowId = pick => pick.type === "pot" ? `p:${pick.machine}` : pick.type === "child" ? `c:${pick.machine}/${pick.id}`
+  : pick.type === "errors" ? `e:${pick.machine}/${pick.id}` : `t:${pick.terminal}`;
+/** Whether a row stands for what has this id: the row of a cause stands for each failed wake it counts. */
+export const holds = (row, id) => row.id === id || Boolean(row.ids?.includes(id));
 
 /** The failed wakes of a Pot the person has not seen: the ones after `since`, whose error the bot did not carry on from. */
 export const failed = (pot, errors, since) => (pot?.wakes ?? []).filter(w => w.error && w.at > since && errors[w.id]?.serious !== false);
@@ -64,24 +86,44 @@ const nest = (nodes, lead = []) => nodes.flatMap((n, i) => {
   return [{ ...n.row, lines: [...lead, last ? "└" : "├"], d: lead.length + 1 }, ...nest(n.kids ?? [], [...lead, last ? "" : "│"])];
 });
 
+// A row counts when it stands for something of its own: not a terminal started by what is above it, not a folder,
+// not a stale copy.
+const counted = row => row.kind !== "worker" && row.kind !== "folder" && !row.faded;
+const section = (key, label, tone, rows, extra = {}) => ({ key, label, tone, rows, count: rows.filter(counted).length, note: null, fold: key, shut: false, action: null, ...extra });
+
 /**
  * input: { now, self, machines: [name], links: {name: {state, since_ms, why}}, spaces, agents, terminals, panes,
  *          finished: {name: [terminal]}, pots: {name: pot}, errors: {traceId: {serious, text}}, seen: {name: ms},
- *          read: ["machine/childId"] (the ended children opened or cleared),
- *          pick (what the stage shows, or null), filter (a machine, or null), kind (a group, or null) }
+ *          pick (what the stage shows, or null), view ("agents" or a Pot's name; null for the agents) }
+ *
  * A row is one line: { id, machine, s (state), t (title), sub (what follows the title, when there is room),
  * warn (sub is a problem), meta (right-hand text), tip (what a hover says), d (depth), lines (its tree lines), faded,
- * kind ("pot" | "child" | "agent" | "terminal" | "worker" | "error" | "machine"), group ("pots" | "agents" |
- * "terminals" | null), program (what draws its icon), chip (a child's id), count (a figure after the title), pick }.
+ * quiet, indent, kind ("pot" | "child" | "agent" | "terminal" | "worker" | "error" | "machine" | "routine" | "folder"),
+ * program (what draws its icon), chip (a child's id), count (a figure after the title), pick (what a click opens),
+ * ids (the other ids it stands for), fold (a folder's key), shut (whether that folder starts folded), icon (a
+ * folder's), in (the key of the folder it is in) }.
+ *
+ * A section: { key, label, tone (a theme colour, or null), note (said after the label in place of its count while the
+ * section is folded), rows,
+ * count, fold (its key), shut (whether it starts folded), action ("seen": its failed wakes can be marked seen) }.
+ *
+ * A Pot's card is a row with the Pot's own facts: { role, model, channels, gateway, context, say (its state in words),
+ * why (why it cannot work), warns, next (its next routine), lane (its lane of the timeline) }.
+ *
+ * Returns { tabs: [{ key, label, pot, needs, working, alarm, tip }] (the switch: the agents, then each Pot),
+ * view (the key shown), sections and card (the shown view's: a Pot's card, or null for the agents), rows (every
+ * view's rows and cards, to find one by its id), order (the agents, for Herdr's agent navigation), lanes, next,
+ * from, to }.
  */
 export function build(input) {
-  const { now, self, machines, links, spaces, agents, terminals, panes, finished, pots, errors, seen, read = [], pick: shown = null, filter, kind = null } = input;
-  const opened = new Set(read);
-  const from = now - PAST;
-  const tabs = new Map(spaces.flatMap(space => space.tabs.map(tab => [tab.id, { space: space.name, tab: tab.name }])));
+  const { now, self, machines, links, spaces, agents, terminals, panes, finished, pots, errors, seen, pick: shown = null, view: asked = null } = input;
+  const from = now - PAST, to = now + FUTURE;
+  const places = new Map(spaces.flatMap(space => space.tabs.map(tab => [tab.id, `${space.name} / ${tab.name}`])));
   const paneOf = new Map(panes.filter(p => p.terminal).map(p => [p.terminal, p]));
+  const paneById = new Map(panes.map(p => [p.pane, p]));
   const listed = new Map(agents.map(a => [a.address, a]));
-  const potMachines = new Set(machines.filter(name => pots[name]?.pots));
+  const potMachines = machines.filter(name => pots[name]?.pots);
+  const isPot = new Set(potMachines);
   // A machine nobody has asked about yet counts as reachable: only a refused connection says otherwise.
   const reachable = name => name === self || !links[name] || links[name].state === "connected";
 
@@ -102,176 +144,84 @@ export function build(input) {
       tip: exited ? `${k.address} exited with ${k.exit_code} at ${clock(k.finished_ms)}` : k.address, exited, pick: exited ? null : pick(k),
     };
   };
-  const helperNodes = address => (families.get(address) ?? []).map(k => ({ row: helperRow(k), kids: helperNodes(k.address) }));
+  // What a terminal started: the live ones, then the ones that exited with an error, folded in one line.
+  const helperNodes = address => {
+    const kids = families.get(address) ?? [];
+    const nodes = kids.filter(k => k.state === "live").map(k => ({ row: helperRow(k), kids: helperNodes(k.address) }));
+    const gone = kids.filter(k => k.state !== "live");
+    if (gone.length) {
+      const fold = `x:${address}`;
+      nodes.push({
+        row: { id: fold, kind: "folder", fold, shut: true, machine: machineOf(address, self), s: "none", t: `${plural(gone.length, "terminal")} exited`, sub: "", meta: "",
+          tip: gone.map(k => `${k.name || bare(k.address)}: exit ${k.exit_code} at ${clock(k.finished_ms)}`).join("\n"), pick: null },
+        kids: gone.map(k => ({ row: { ...helperRow(k), in: fold } })),
+      });
+    }
+    return nodes;
+  };
   const helpers = address => nest(helperNodes(address));
   const nested = new Set();
   const mark = address => { for (const k of families.get(address) ?? []) { nested.add(k.address); mark(k.address); } };
   for (const a of agents) mark(a.address);
 
-  const lists = { blocked: [], error: [], working: [], done: [], idle: [] };
-  // Each entry is a row followed by the rows under it; a section is its entries, flattened.
-  const put = (state, group, row, kids = []) => lists[state].push([{ ...row, d: 0, lines: [], group }, ...kids.map(k => ({ ...k, group }))]);
+  // The agents view holds the machines that are not Pots. Each entry is a row followed by the rows under it.
+  const lists = { blocked: [], working: [], done: [], idle: [] };
+  // A Pot machine's own panes: the terminals the person opened there.
+  const yours = Object.fromEntries(potMachines.map(name => [name, []]));
   const order = [];
-  // What each machine has going, for the bar at the bottom: who needs the person, what works, the failed wakes not seen.
-  const tally = Object.fromEntries(machines.map(name => [name, { needs: 0, working: 0, errors: 0 }]));
-  // Rows of this computer do not repeat its name.
-  const away = machine => machine === self ? "" : `${machine} · `;
+  // Rows of another computer say its name.
+  const away = (machine, rest) => [machine === self ? null : machine, rest].filter(Boolean).join(" · ");
+  const file = (row, kids) => {
+    const entry = [row, ...kids];
+    if (isPot.has(row.machine)) yours[row.machine].push(entry);
+    else lists[row.s in lists ? row.s : "idle"].push(entry);
+  };
 
-  // Agents with a pane, each followed by what it started.
   for (const a of agents) {
     if (nested.has(a.address)) continue;
     const machine = machineOf(a.address, self);
     const kids = helpers(a.address);
-    const state = kids.filter(k => !k.exited).reduce((top, k) => urgent(top, k.s === "run" ? "idle" : k.s), a.status);
+    const state = kids.filter(k => k.kind === "worker" && !k.exited).reduce((top, k) => urgent(top, k.s === "run" ? "idle" : k.s), a.status);
+    const pane = paneById.get(a.pane);
+    const folder = project(pane?.cwd);
+    const app = a.program?.name ?? a.app ?? "Agent";
     const live = clean(a.title);
-    // An agent that has not named its terminal carries the terminal's address as its title.
-    const named = Boolean(live) && live !== a.address && live !== bare(a.address);
+    // A title that only repeats the terminal's address or its folder ("π - agent") says less than the program's name.
+    const said = live.replace(/^π\s*-\s*/u, "");
+    const named = Boolean(said) && said !== a.address && said !== bare(a.address) && said !== folder && said !== pane?.cwd?.split("/").at(-1);
     const place = `${a.space_name} / ${a.tab_name}`;
-    const app = a.app ?? a.program?.name ?? "";
     order.push(a.address);
-    if (state === "blocked") tally[machine].needs++;
-    else if (state === "working") tally[machine].working++;
-    put(state, "agents", {
-      id: `t:${a.address}`, machine, s: state, kind: "agent", program: a.program ?? null, address: a.address,
-      t: named ? live : place, sub: away(machine) + (named ? place : app), meta: a.since ? span(now - a.since) : "", since: a.since,
-      tip: ["Agent", app, machine, place].filter(Boolean).join(" · "), pick: { type: "pane", pane: a.pane, terminal: a.address },
+    file({
+      id: `t:${a.address}`, machine, s: state, kind: "agent", program: a.program ?? null, address: a.address, project: folder, branch: pane?.branch ?? null,
+      t: named ? live : app, sub: away(machine, folder), meta: a.since ? span(now - a.since) : "", since: a.since,
+      tip: ["Agent", app, machine, place, pane?.cwd, pane?.branch].filter(Boolean).join(" · "), pick: { type: "pane", pane: a.pane, terminal: a.address },
     }, kids);
   }
 
   // Terminals that report no status: the ones in a pane, then the ones nobody shows.
   for (const p of panes) {
     if (!p.terminal || listed.has(p.terminal)) continue;
-    const at = tabs.get(p.tab);
     const machine = machineOf(p.terminal, self);
-    const place = at ? `${at.space} / ${at.tab}` : bare(p.terminal);
     const program = p.program?.name ?? "terminal";
-    put("idle", "terminals", { id: `t:${p.terminal}`, machine, s: "idle", kind: "terminal", program: p.program ?? null, address: p.terminal,
-      t: place, sub: away(machine) + program, meta: "", tip: ["Terminal", program, machine, place].join(" · "),
+    file({ id: `t:${p.terminal}`, machine, s: "idle", kind: "terminal", program: p.program ?? null, address: p.terminal, project: project(p.cwd), branch: p.branch ?? null,
+      t: p.name || program, sub: away(machine, project(p.cwd)), meta: "", tip: ["Terminal", program, machine, places.get(p.tab), p.cwd].filter(Boolean).join(" · "),
       pick: { type: "pane", pane: p.pane, terminal: p.terminal } }, helpers(p.terminal));
   }
   const workers = new Map();
   for (const k of terminals) {
     if (k.state !== "live" || listed.has(k.address) || paneOf.has(k.address) || nested.has(k.address)) continue;
     const machine = machineOf(k.address, self);
-    if (potMachines.has(machine)) { if (!workers.has(machine)) workers.set(machine, []); workers.get(machine).push(k); continue; }
+    if (isPot.has(machine)) { if (!workers.has(machine)) workers.set(machine, []); workers.get(machine).push(k); continue; }
     if (k.parent && paneOf.has(k.parent)) continue;
-    put("idle", "terminals", { id: `t:${k.address}`, machine, s: "run", kind: "terminal", program: k.program ?? null, address: k.address,
-      t: k.name || k.program?.name || bare(k.address), sub: `${away(machine)}background terminal`, meta: "", tip: `Background terminal · ${k.address}`, pick: pick(k) });
+    file({ id: `t:${k.address}`, machine, s: "run", kind: "terminal", program: k.program ?? null, address: k.address, project: project(k.cwd), branch: null,
+      t: k.name || k.program?.name || bare(k.address), sub: away(machine, "background"), meta: "", tip: `Background terminal · ${k.address}${k.cwd ? ` · ${k.cwd}` : ""}`, pick: pick(k) }, []);
   }
 
-  // The Pots: each bot, its children, and the terminals its children started.
-  for (const name of machines) {
-    const pot = pots[name];
-    if (!pot?.pots) {
-      if (!reachable(name)) put("idle", null, { id: `m:${name}`, machine: name, s: "off", kind: "machine", t: name, sub: "unreachable", meta: "", tip: links[name]?.why ?? "no connection", pick: null });
-      continue;
-    }
-    const bot = pot.status?.bots?.[0];
-    const role = bot?.role ?? "";
-    const children = pot.children ?? [];
-    const working = children.filter(c => c.state === "working");
-    const free = [...(workers.get(name) ?? [])];
-    // A worker goes under the working child that shares a ticket key with it, else under the Pot.
-    const owned = new Map(working.map(c => [c.id, []]));
-    for (const c of working) {
-      const keys = tickets(c.title);
-      for (const k of [...free]) {
-        const mine = tickets(`${k.name ?? ""} ${Object.values(k.labels ?? {}).join(" ")}`);
-        if ([...mine].some(key => keys.has(key))) { owned.get(c.id).push(k); free.splice(free.indexOf(k), 1); }
-      }
-    }
-    const title = c => c.title.replace(/ \([0-9a-f]{8}\)$/, "");
-    // What a working child is in, in a word; the whole of it is the hover's and the stage's.
-    const doing = c => c.warn ? shortWarn(c.warn) : c.now?.tool === "model" ? "answering" : c.now?.tool ?? "";
-    const whole = c => c.warn ?? (c.now?.tool === "model" ? "its model is answering" : c.now ? `in ${c.now.tool} for ${c.now.age}: ${c.now.text}`
-      : c.out ? `last output ${c.out.age} ago: ${c.out.text}` : "working");
-    const childRow = (c, extra = {}) => ({
-      id: `c:${name}/${c.id}`, machine: name, s: "working", kind: "child", chip: c.id, child: c, t: title(c), sub: doing(c), warn: Boolean(c.warn),
-      meta: c.ageText, tip: cut(`Child ${c.id} of ${name} · ${whole(c)}`, 220), pick: { type: "child", machine: name, id: c.id }, ...extra,
-    });
-    // A worker row says which child it works for, so the stage can list a child's terminals.
-    const family = (faded) => nest([
-      ...working.map(c => ({
-        row: faded ? childRow(c, { s: "off", faded: true, warn: false, sub: `last seen working ${clock(pot.fastAt)}`, meta: "" }) : childRow(c),
-        kids: owned.get(c.id).map(k => ({ row: { ...helperRow(k), of: c.id } })),
-      })),
-      ...free.map(k => ({ row: helperRow(k) })),
-    ]);
-    const potPick = { type: "pot", machine: name };
-    const lost = pot.unparsed?.length ? ` · ${plural(pot.unparsed.length, "line")} not understood` : "";
-    const about = [role, bot?.model, bot ? `channels ${bot.channels.join(", ")}` : ""].filter(Boolean).join(" · ");
-
-    if (!reachable(name)) {
-      const link = links[name] ?? {};
-      const why = link.why ?? "no connection";
-      put("error", "pots", { id: `p:${name}`, machine: name, s: "error", kind: "pot", t: name, sub: `unreachable: ${why}`, meta: link.since_ms ? when(link.since_ms, now) : "",
-        tip: `Pot ${name} is unreachable: ${why}`, pick: potPick }, family(true));
-    } else if (pot.status?.gateway && !pot.status.gateway.running) {
-      tally[name].needs++;
-      put("blocked", "pots", { id: `p:${name}`, machine: name, s: "blocked", kind: "pot", t: name, sub: "gateway not running", meta: "",
-        tip: `Pot ${name} · gateway: ${pot.status.gateway.text}`, pick: potPick }, family(true));
-    } else if (working.length || (bot && bot.state !== "idle")) {
-      tally[name].working += working.length || 1;
-      put("working", "pots", { id: `p:${name}`, machine: name, s: "working", kind: "pot", t: name, sub: role + lost, meta: working.length ? plural(working.length, "child") : bot.state,
-        tip: `Pot · ${about}`, pick: potPick }, family(false));
-    } else {
-      put("idle", "pots", { id: `p:${name}`, machine: name, s: "idle", kind: "pot", t: name, sub: role + lost, meta: bot ? "" : "no bot", tip: `Pot · ${about}`, pick: potPick },
-        nest(free.map(k => ({ row: helperRow(k) }))));
-    }
-    if (pot.error) put("error", "pots", { id: `x:${name}`, machine: name, s: "error", kind: "error", t: name, sub: `no update since ${clock(pot.fastAt ?? now)}`, meta: "", tip: pot.error, pick: potPick });
-
-    // Children that ended since the timeline's start and were not opened or cleared yet; the one the stage shows stays.
-    // The runs a routine starts are on the timeline only.
-    const routine = new Set((pot.routines ?? []).map(r => r.name));
-    for (const c of children) {
-      if (c.state === "working" || c.age === null || c.age * 1000 > PAST || routine.has(c.title)) continue;
-      const shownNow = shown?.type === "child" && shown.machine === name && shown.id === c.id;
-      if (opened.has(`${name}/${c.id}`) && !shownNow) continue;
-      put("done", "pots", { id: `c:${name}/${c.id}`, machine: name, s: c.state === "stopped" ? "off" : "done", kind: "child", chip: c.id, t: title(c), sub: name,
-        meta: c.ageText, sort: c.age, tip: `Child ${c.id} of ${name} · ${c.state} ${c.ageText} ago`, pick: { type: "child", machine: name, id: c.id } });
-    }
-
-    // The failed wakes not seen yet. Opening them marks them seen; they stay listed for as long as the stage shows them.
-    const open = shown?.type === "errors" && shown.machine === name;
-    const bad = failed(pot, errors, open ? shown.since ?? 0 : seen[name] ?? 0);
-    if (!open) tally[name].errors += bad.length;
-    if (bad.length) {
-      const latest = bad.at(-1);
-      const why = errors[latest.id]?.text ?? "reading its trace";
-      put("error", "pots", { id: `e:${name}`, machine: name, s: "error", kind: "error", t: name, count: bad.length, sub: why, meta: when(latest.at, now),
-        tip: cut(`${plural(bad.length, "failed wake")} on ${name}. The latest, ${when(latest.at, now)}: ${why}`, 220),
-        pick: { type: "errors", machine: name, id: latest.id, at: latest.at } });
-    }
-  }
-
-  // A row counts when it stands for something of its own: not a terminal started by what is above it, not a stale copy.
-  const counted = row => row.kind !== "worker" && !row.faded;
-  const here = row => !filter || row.machine === filter;
-  const section = (key, label) => {
-    const rows = lists[key].flat().filter(row => here(row) && (!kind || row.group === kind));
-    return { key, label, rows, count: rows.filter(counted).length };
-  };
-  const every = Object.values(lists).flat(2).filter(row => here(row) && counted(row));
-  const groups = { all: every.length, pots: 0, agents: 0, terminals: 0 };
-  for (const row of every) if (row.group) groups[row.group]++;
-  // Working: the Pots and their children first. Finished: the most recent first.
-  lists.working.sort((a, b) => Number(b[0].kind === "pot") - Number(a[0].kind === "pot"));
-  const ended = ([row]) => row.sort ?? (row.since ? (now - row.since) / 1000 : Infinity);
-  lists.done.sort((a, b) => ended(a) - ended(b));
-  const sections = [
-    section("blocked", "Needs you"),
-    section("error", "Errors"),
-    section("working", "Working"),
-    section("done", "Finished"),
-    section("idle", "Quiet"),
-  ];
-
-  // The timeline: one lane per machine.
-  const to = now + FUTURE;
+  // The timeline: one lane per machine. A Pot's card draws its own lane.
   const lanes = machines.map(name => {
     const pot = pots[name]?.pots ? pots[name] : null;
     const link = links[name];
-    const lane = { name, self: name === self, pots: Boolean(pot), down: reachable(name) ? null : { since: link?.since_ms ?? null }, tally: tally[name],
+    const lane = { name, self: name === self, pots: Boolean(pot), down: reachable(name) ? null : { since: link?.since_ms ?? null },
       role: pot?.status?.bots?.[0]?.role ?? null, wakes: [], runs: [], done: [], blocked: [], exits: [], due: [] };
     for (const a of agents) {
       if (machineOf(a.address, self) !== name || !a.since) continue;
@@ -308,7 +258,156 @@ export function build(input) {
     return lane;
   });
 
+  // Each Pot: its card, what needs the person, what runs, the person's terminals there, its routines, its history.
+  const views = {};
+  const tabs = [];
+  for (const name of potMachines) {
+    const pot = pots[name];
+    const bot = pot.status?.bots?.[0];
+    const role = bot?.role ?? "";
+    const children = pot.children ?? [];
+    const working = children.filter(c => c.state === "working");
+    const free = [...(workers.get(name) ?? [])];
+    // A worker goes under the working child that shares a ticket key with it, else under the Pot.
+    const owned = new Map(working.map(c => [c.id, []]));
+    for (const c of working) {
+      const keys = tickets(c.title);
+      for (const k of [...free]) {
+        const mine = tickets(`${k.name ?? ""} ${Object.values(k.labels ?? {}).join(" ")}`);
+        if ([...mine].some(key => keys.has(key))) { owned.get(c.id).push(k); free.splice(free.indexOf(k), 1); }
+      }
+    }
+    const title = c => c.title.replace(/ \([0-9a-f]{8}\)$/, "");
+    // What a working child is in, in a word; the whole of it is the hover's and the stage's.
+    const doing = c => c.warn ? shortWarn(c.warn) : c.now?.tool === "model" ? "answering" : c.now?.tool ?? "";
+    const whole = c => c.warn ?? (c.now?.tool === "model" ? "its model is answering" : c.now ? `in ${c.now.tool} for ${c.now.age}: ${c.now.text}`
+      : c.out ? `last output ${c.out.age} ago: ${c.out.text}` : "working");
+    const childRow = (c, extra = {}) => ({
+      id: `c:${name}/${c.id}`, machine: name, s: "working", kind: "child", chip: c.id, child: c, t: title(c), sub: doing(c), warn: Boolean(c.warn),
+      meta: c.ageText, tip: cut(`Child ${c.id} of ${name} · ${whole(c)}`, 220), pick: { type: "child", machine: name, id: c.id }, ...extra,
+    });
+
+    const down = !reachable(name);
+    const gateway = pot.status?.gateway ?? null;
+    const stalled = down || (gateway && !gateway.running);
+    // A worker row says which child it works for, so the stage can list a child's terminals.
+    const running = nest([
+      ...working.map(c => ({
+        row: stalled ? childRow(c, { s: "off", faded: true, warn: false, sub: `last seen working ${clock(pot.fastAt)}`, meta: "" }) : childRow(c),
+        kids: owned.get(c.id).map(k => ({ row: { ...helperRow(k), of: c.id } })),
+      })),
+      ...children.filter(c => c.state === "other").map(c => ({ row: childRow(c, { s: "off", sub: c.extras.join(", "), warn: false }) })),
+      ...free.map(k => ({ row: helperRow(k) })),
+    ]);
+
+    // The failed wakes not seen yet, one row per cause: errors that differ only by a number ("this one has 2116
+    // characters") are one cause, said in the words of its latest. Opening them marks them seen; they stay listed for
+    // as long as the stage shows them.
+    const open = shown?.type === "errors" && shown.machine === name;
+    const bad = failed(pot, errors, open ? shown.since ?? 0 : seen[name] ?? 0);
+    const causes = new Map();
+    for (const w of bad) {
+      const cause = (errors[w.id]?.text ?? "reading its trace").replace(/\d+/g, "#");
+      if (!causes.has(cause)) causes.set(cause, []);
+      causes.get(cause).push(w);
+    }
+    const needs = [...causes.values()].map(list => {
+      const latest = list.at(-1);
+      const why = errors[latest.id]?.text ?? "reading its trace";
+      return { id: `e:${name}/${latest.id}`, ids: list.map(w => `e:${name}/${w.id}`), at: latest.at, machine: name, s: "error", kind: "error", t: why,
+        count: list.length, sub: "", meta: when(latest.at, now), tip: cut(`${plural(list.length, "failed wake")} on ${name}: ${why}. The latest: ${stamp(latest.at, now)}.`, 240),
+        pick: { type: "errors", machine: name, id: latest.id, at: latest.at } };
+    }).sort((a, b) => b.at - a.at);
+
+    const routines = (pot.routines ?? []).map(r => ({ id: `r:${name}/${r.name}`, machine: name, s: "none", kind: "routine", quiet: true, t: r.name, sub: r.does ?? "",
+      meta: r.next ? stamp(r.next, now) : "", next: r.next ?? Infinity, tip: cut(`${r.name} · ${r.cron} · ${r.text ?? r.does ?? ""}`, 240), pick: null }))
+      .sort((a, b) => a.next - b.next);
+
+    // What ended, by day, newest first. A routine's runs fold into one line per routine and day.
+    const routineNames = new Set((pot.routines ?? []).map(r => r.name));
+    const days = new Map();
+    const ended = children.filter(c => (c.state === "ended" || c.state === "stopped") && c.age !== null)
+      .map(c => ({ c, at: (pot.fastAt ?? now) - c.age * 1000 })).sort((a, b) => b.at - a.at);
+    for (const e of ended) {
+      const label = day(e.at, now);
+      if (!days.has(label)) days.set(label, { tasks: [], runs: new Map() });
+      const d = days.get(label);
+      if (routineNames.has(e.c.title)) { if (!d.runs.has(e.c.title)) d.runs.set(e.c.title, []); d.runs.get(e.c.title).push(e); }
+      else d.tasks.push(e);
+    }
+    const endedRow = e => ({ id: `c:${name}/${e.c.id}`, machine: name, s: e.c.state === "stopped" ? "off" : "done", kind: "child", chip: e.c.id, child: e.c, quiet: true,
+      t: title(e.c), sub: "", meta: clock(e.at), tip: `Child ${e.c.id} of ${name} · ${e.c.state} at ${stamp(e.at, now)}`, pick: { type: "child", machine: name, id: e.c.id } });
+    const history = [...days].map(([label, d]) => {
+      const key = `h:${name}/${label}`;
+      const rows = [
+        ...d.tasks.map(endedRow),
+        ...[...d.runs].flatMap(([routine, list]) => {
+          const fold = `${key}/${routine}`;
+          return [{ id: fold, kind: "folder", fold, shut: true, icon: "repeat", machine: name, s: "none", t: `${routine} ran ${list.length === 1 ? "once" : `${list.length} times`}`,
+            sub: "", meta: "", tip: list.map(e => `${e.c.id} at ${clock(e.at)}`).join(", "), pick: null },
+            ...list.map(e => ({ ...endedRow(e), in: fold, indent: true }))];
+        }),
+      ];
+      const note = [d.tasks.length ? plural(d.tasks.length, "task") : null, ...[...d.runs].map(([routine, list]) => `${routine} ×${list.length}`)].filter(Boolean).join(" · ");
+      return section(key, label, null, rows, { note, shut: label !== "Today" });
+    });
+
+    const s = down ? "error" : gateway && !gateway.running ? "blocked" : working.length || (bot && bot.state !== "idle") ? "working" : "idle";
+    const lost = pot.unparsed?.length ? `${plural(pot.unparsed.length, "line")} of its children's listing not understood` : null;
+    const card = {
+      id: `p:${name}`, machine: name, kind: "pot", s, t: name, role, model: bot?.model ?? null, channels: bot?.channels ?? [], gateway, context: pot.context ?? null,
+      meta: working.length ? plural(working.length, "child") : bot ? bot.state : "no bot",
+      say: { working: working.length ? `Working · ${plural(working.length, "child")}` : "Working", blocked: "Gateway not running", error: "Unreachable", idle: "Quiet" }[s],
+      why: down ? `unreachable: ${links[name]?.why ?? "no connection"}` : gateway && !gateway.running ? `gateway: ${gateway.text}` : null,
+      warns: [pot.error ? `No full update since ${clock(pot.fastAt ?? now)}: ${pot.error}` : null, lost].filter(Boolean),
+      next: routines[0]?.next < Infinity ? { name: routines[0].t, at: routines[0].next } : null, lane: lanes.find(l => l.name === name),
+      tip: `Pot · ${[role, bot?.model, bot ? `channels ${bot.channels.join(", ")}` : ""].filter(Boolean).join(" · ")}`, pick: { type: "pot", machine: name },
+    };
+    views[name] = { card, sections: [
+      section("needs", "Needs you", "blocked", needs, { fold: `${name}/needs`, action: "seen" }),
+      section("working", "Running", "working", running, { fold: `${name}/working` }),
+      section("yours", "Your terminals", null, yours[name].flat(), { fold: `${name}/yours` }),
+      section("routines", "Routines", null, routines, { fold: `${name}/routines` }),
+      ...history,
+    ] };
+    tabs.push({ key: name, label: name, pot: true, needs: open ? 0 : bad.length, working: working.length, alarm: s === "error" || s === "blocked",
+      tip: [role, card.why, bad.length ? plural(bad.length, "failed wake") : null, working.length ? `${plural(working.length, "child")} working` : null].filter(Boolean).join(" · ") });
+  }
+
+  // The agents view: what needs the person, what works, what finished unseen, then the rest by machine and folder.
+  const folders = new Map();
+  for (const entry of lists.idle) {
+    const [row] = entry;
+    const key = `f:${row.machine}/${row.project ?? ""}`;
+    if (!folders.has(key)) folders.set(key, { key, machine: row.machine, project: row.project, branch: null, entries: [] });
+    const f = folders.get(key);
+    f.branch ??= row.branch;
+    f.entries.push(entry);
+  }
+  const rest = [...folders.values()].flatMap(f => [
+    { id: f.key, kind: "folder", fold: f.key, shut: false, icon: "folder", machine: f.machine, s: "none", t: f.project ?? "no folder",
+      sub: away(f.machine, f.branch), meta: String(f.entries.length), tip: [f.machine, f.project, f.branch].filter(Boolean).join(" · "), pick: null },
+    ...f.entries.flat().map(row => ({ ...row, in: row.in ?? f.key, indent: true, sub: row.kind === "worker" ? row.sub : "" })),
+  ]);
+  const offline = machines.filter(name => !isPot.has(name) && !reachable(name))
+    .map(name => ({ id: `m:${name}`, machine: name, s: "off", kind: "machine", t: name, sub: "", meta: links[name]?.since_ms ? `since ${stamp(links[name].since_ms, now)}` : "",
+      tip: links[name]?.why ?? "no connection", pick: null }));
+  // Working: the longest at work first. To look at: the most recent first.
+  lists.working.sort((a, b) => (a[0].since ?? now) - (b[0].since ?? now));
+  lists.done.sort((a, b) => (b[0].since ?? 0) - (a[0].since ?? 0));
+  views.agents = { card: null, sections: [
+    section("blocked", "Needs you", "blocked", lists.blocked.flat(), { fold: "agents/blocked" }),
+    section("working", "Working", "working", lists.working.flat(), { fold: "agents/working" }),
+    section("done", "To look at", "done", lists.done.flat(), { fold: "agents/done" }),
+    section("idle", "Open", null, rest, { fold: "agents/idle", count: lists.idle.length }),
+    section("off", "Unreachable", null, offline, { fold: "agents/off" }),
+  ] };
+  tabs.unshift({ key: "agents", label: "Agents", pot: false, needs: lists.blocked.length, working: lists.working.length, alarm: false,
+    tip: `The agents and terminals of ${machines.filter(name => !isPot.has(name)).join(", ")}` });
+
+  const view = views[asked] ? asked : "agents";
+  const rows = Object.values(views).flatMap(v => [...(v.card ? [v.card] : []), ...v.sections.flatMap(s => s.rows)]);
   // The routine that starts next, on any machine.
   const next = lanes.flatMap(l => l.due.slice(0, 1).map(d => ({ ...d, machine: l.name }))).sort((a, b) => a.at - b.at)[0] ?? null;
-  return { sections, groups, lanes, next, order, from, to };
+  return { tabs, view, sections: views[view].sections, card: views[view].card, rows, order, lanes, next, from, to };
 }

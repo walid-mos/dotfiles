@@ -30,21 +30,27 @@ export function mark(t, s) {
     case "exit": return slot.child(icon("x", 11).text_color(t.blocked));
     case "run": return slot.child(div().size(6).rounded_full().bg(t.ansi4));
     case "off": return slot.child(div().size(8).rounded_full().border(1.5).border_dashed().border_color(t.dim));
+    case "none": return div().w(0);
     default: return slot.child(div().size(8).rounded_full().border(1.5).border_color(t.dim));
   }
 }
 
 /**
- * What a row stands for, on its left: a Pot (the bot), one of its children (its id), a failed wake (the warning),
- * an unreachable machine, or the program a terminal runs (an agent's own mark, a shell).
+ * What a row stands for, on its left: a folder (whether it is folded, and its own icon), a Pot (the bot), one of its
+ * children (its id), a failed wake (the warning), a routine, an unreachable machine, or the program a terminal runs
+ * (an agent's own mark, a shell).
  */
 export function identity(t, r) {
+  if (r.kind === "folder") return h_flex().gap(6).flex_none().items_center()
+    .child(icon(r.shut ? "chevron-right" : "chevron-down", 12).text_color(t.dim))
+    .when(Boolean(r.icon), el => el.child(icon(r.icon, 13).text_color(t.muted)));
   if (r.chip) return h_flex().h(17).px(5).flex_none().items_center().rounded(5).bg(tint(t.accent, 0.14)).text_color(t.accent)
     .font_family(mono()).text_size(MICRO).font_medium().child(r.chip);
   const slot = h_flex().size(18).flex_none().items_center().justify_center();
   if (r.kind === "pot") return slot.child(icon("bot", 16).text_color(t.accent));
   if (r.kind === "error") return slot.child(icon("alert", 15).text_color(t.blocked));
   if (r.kind === "machine") return slot.child(icon("ban", 14).text_color(t.dim));
+  if (r.kind === "routine") return slot.child(icon("repeat", 14).text_color(t.dim));
   const p = r.program;
   if (p?.icon) return slot.child(p.tint ? svg(p.icon).size(15).flex_none().text_color(r.kind === "agent" ? t.foreground : t.muted) : image(p.icon).size(15).flex_none());
   return slot.child(icon("terminal", 14).text_color(t.muted));
@@ -72,10 +78,11 @@ export const action = (t, id, name, tip, onClick) => h_flex().id(id).size(20).fl
  * the figure's place (while the pointer is on the row).
  */
 export function row(t, r, { current = false, onClick = null, onHover = null, actions = null } = {}) {
-  const small = r.kind === "worker";
+  const small = r.kind === "worker" || (r.kind === "folder" && !r.icon);
   const height = small ? 26 : 30;
-  const quiet = !current && (small || r.kind === "terminal" || r.kind === "machine" || r.s === "idle" || r.s === "off");
+  const quiet = !current && (r.quiet || small || r.kind === "terminal" || r.kind === "machine" || r.s === "idle" || r.s === "off");
   return h_flex().id(`row-${r.id}`).relative().flex_none().h(height).px(8).gap(7).items_center().rounded(7).overflow_hidden()
+    .when(Boolean(r.indent), el => el.pl(26))
     .text_size(small ? SMALL : TEXT)
     .when(Boolean(r.tip), el => el.tooltip(r.tip))
     .when(Boolean(r.faded), el => el.opacity(0.5))
@@ -84,7 +91,8 @@ export function row(t, r, { current = false, onClick = null, onHover = null, act
     .when(Boolean(onHover), el => el.on_hover(onHover))
     .children((r.lines ?? []).map(line => branch(t, line, height)))
     .child(identity(t, r))
-    .child(div().min_w(0).truncate().text_color(quiet ? t.muted : t.foreground).when(r.kind === "pot", el => el.font_medium()).child(r.t))
+    .child(div().min_w(0).truncate().text_color(r.kind === "folder" ? (r.icon === "folder" ? t.foreground : t.dim) : quiet ? t.muted : t.foreground)
+      .when(r.kind === "pot" || r.icon === "folder", el => el.font_medium()).child(r.t))
     .when(Boolean(r.count), el => el.child(count(t, r.count, t.blocked)))
     // What follows the title shows only when at least SUB px are left for it. With less it wraps to a second line,
     // which the row's height hides: no stub of two letters.
@@ -117,7 +125,7 @@ export function shortcut(keys, mac) {
 }
 
 /** A share of a whole, as a short bar: calm, then amber from 70 %, then red from 90 %. */
-export const meter = (t, share) => div().w(34).h(5).flex_none().rounded(3).overflow_hidden().bg(t.border)
+export const meter = (t, share) => div().w(34).h(5).flex_none().rounded(3).overflow_hidden().bg(tint(t.foreground, 0.12))
   .child(div().h_full().w(`${Math.max(0, Math.min(100, share * 100)).toFixed(0)}%`).rounded(3).bg(share >= 0.9 ? t.blocked : share >= 0.7 ? t.working : t.ansi4));
 
 /** Lines of terminal text, one per row, cut at the edge. A line is text or [text, colour]. */

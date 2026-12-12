@@ -1,18 +1,12 @@
-// The strip above the queue (search) and the queue: the only list in the window.
+// The strip above the queue (search) and the queue: the switch between the agents and each Pot, then the shown
+// view's list, the only list in the window.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { keys, run, setAgentOrder, setShared, shared, window } from "herdr";
-import { currentId, dismiss, markRead, model, open } from "./store.js";
-import { LABEL, MICRO, SMALL, action, control, icon, row, shortcut, tint } from "./ui.js";
-
-const TONE = { blocked: "blocked", error: "blocked", working: "working", done: "done" };
-// What the queue can be narrowed to: [shared value, label, what it holds].
-const KINDS = [
-  [null, "All", "Everything that runs or waits"],
-  ["pots", "Pots", "The Pots, their children and what they started"],
-  ["agents", "Agents", "The coding agents in your terminals and what they started"],
-  ["terminals", "Terminals", "The terminals that report no state"],
-];
+import { keys, run, setAgentOrder, window } from "herdr";
+import { clock, holds, stamp } from "./model.js";
+import { currentId, dismiss, isShut, model, open, setView, shownSections, toggleFold } from "./store.js";
+import { along, hoursOf, laneMarks } from "./timeline.js";
+import { LABEL, MICRO, SMALL, TEXT, action, control, count, icon, meter, pill, row, shortcut, spinner, tint } from "./ui.js";
 
 /** The strip above the queue: macOS draws its window buttons on its left, and what the search leaves moves the window. */
 export function top(t) {
@@ -25,65 +19,88 @@ export function top(t) {
       .when(Boolean(palette), el => el.child(div().flex_none().h(16).px(4).rounded(4).bg(tint(t.foreground, 0.06)).text_size(MICRO).line_height("16px").child(shortcut(palette, mac)))));
 }
 
+// The switch: each view with what needs the person there (a count, or a warning when a Pot cannot work) and what runs.
+function views(t, m) {
+  return h_flex().flex_none().h(30).mx(2).mb(8).p(2).gap(2).rounded(8).bg(tint(t.foreground, 0.05))
+    .children(m.tabs.map(tab => {
+      const on = tab.key === m.view;
+      return h_flex().id(`view-${tab.key}`).flex_1().min_w(0).h(26).px(4).gap(5).items_center().justify_center().rounded(6).cursor_pointer()
+        .text_size(SMALL).text_color(on ? t.foreground : t.muted).tooltip(tab.tip)
+        .when(on, el => el.bg(t.surface).shadow_sm().font_medium())
+        .when(!on, el => el.hover(s => s.text_color(t.foreground)))
+        .on_click(() => setView(tab.key))
+        .child(div().min_w(0).truncate().child(tab.label))
+        .when(tab.alarm, el => el.child(icon("alert", 12).text_color(t.blocked)))
+        .when(tab.needs > 0, el => el.child(count(t, tab.needs, t.blocked)))
+        .when(tab.working > 0, el => el.child(h_flex().gap(3).flex_none().items_center().text_color(t.working).child(spinner(t, 11))
+          .when(!tab.needs, x => x.child(div().text_size(MICRO).font_semibold().child(String(tab.working))))));
+    }));
+}
+
+const STATE = { working: "working", blocked: "blocked", error: "blocked" };
+
+// A Pot's card: who it is and how it is, how full its context is, its next routine, whether its gateway runs, and its
+// day, drawn as its lane of the timeline. A click opens the Pot.
+function card(t, m, c, current) {
+  const now = Date.now();
+  const color = t[STATE[c.s] ?? "dim"];
+  const full = c.context ? c.context.used / c.context.window : null;
+  const fact = (id, tip, children) => h_flex().id(id).gap(6).flex_none().items_center().when(Boolean(tip), el => el.tooltip(tip)).children(children);
+  const online = c.gateway?.running ?? false;
+  const labels = hoursOf(m).filter((_, i) => i % 2 === 0).filter(at => { const share = (at - m.from) / (m.to - m.from); return share > 0.05 && share < 0.95; });
+  return v_flex().id(`card-${c.machine}`).flex_none().mx(2).mb(6).px(12).pt(10).pb(6).gap(8).rounded(10).border(1)
+    .border_color(current ? tint(t.accent, 0.65) : t.border).bg(t.surface).cursor_pointer()
+    .when(!current, el => el.hover(s => s.border_color(t.input))).on_click(() => open(c.pick))
+    .child(h_flex().gap(8).items_center().whitespace_nowrap()
+      .child(icon("bot", 17).text_color(t.accent))
+      .child(div().flex_none().text_size(TEXT + 1).font_semibold().child(c.t))
+      .child(div().flex_1().min_w(0).truncate().text_size(SMALL).text_color(t.dim).child(c.role))
+      .child(div().id(`card-state-${c.machine}`).flex_none().when(Boolean(c.why), el => el.tooltip(c.why))
+        .child(pill(t, c.say, color, c.s === "working" ? spinner(t, 11) : c.s === "idle" ? null : icon("alert", 12)))))
+    .child(h_flex().gap(14).items_center().text_size(LABEL).text_color(t.muted).whitespace_nowrap()
+      .when(full !== null, el => el.child(fact(`card-context-${c.machine}`,
+        `Context: ${Math.round(c.context.used / 1000)}k of ${Math.round(c.context.window / 1000)}k tokens${c.context.compactAt ? `, compacts at ${Math.round(c.context.compactAt / c.context.window * 100)}%` : ""}`,
+        [div().child("context"), meter(t, full), div().text_color(t.foreground).child(`${Math.round(full * 100)}%`)])))
+      .when(Boolean(c.next), el => el.child(fact(`card-next-${c.machine}`, "Its next routine",
+        [icon("clock", 12).text_color(t.dim), div().text_color(t.foreground).child(`${c.next.name} ${stamp(c.next.at, now)}`)])))
+      .when(Boolean(c.gateway), el => el.child(fact(`card-gateway-${c.machine}`, `Gateway: ${c.gateway.text}${c.channels.length ? ` · channels ${c.channels.join(", ")}` : ""}`,
+        [div().size(6).rounded_full().bg(online ? t.done : t.blocked), div().child(online ? "online" : "offline")])))
+      .when(c.warns.length > 0, el => el.child(fact(`card-warn-${c.machine}`, c.warns.join("\n"), [icon("alert", 12).text_color(t.working)]))))
+    .when(Boolean(c.lane), el => el.child(v_flex().gap(2)
+      .child(div().relative().h(24).children(laneMarks(t, c.lane, m, now, null)))
+      .child(div().relative().h(14).text_size(MICRO).text_color(t.dim).children(labels.map(at => div().absolute().left(along(m, at)).ml(-14).child(clock(at)))))));
+}
+
 export class Queue {
-  constructor() {
-    // The row the pointer is on, for the rows that offer something to do.
-    this.hovered = null;
-  }
-
-  kinds(t, m) {
-    const kind = shared("fleet.kind") ?? null;
-    return h_flex().flex_none().h(28).mx(2).mb(8).p(2).gap(2).rounded(8).bg(tint(t.foreground, 0.05))
-      .children(KINDS.map(([value, label, tip]) => {
-        const on = kind === value;
-        return h_flex().id(`kind-${value ?? "all"}`).flex_1().min_w(0).h(24).gap(5).items_center().justify_center().rounded(6).cursor_pointer()
-          .text_size(SMALL).text_color(on ? t.foreground : t.muted).tooltip(tip)
-          .when(on, el => el.bg(t.surface).shadow_sm().font_medium())
-          .when(!on, el => el.hover(s => s.text_color(t.foreground)))
-          .on_click(() => setShared("fleet.kind", value))
-          .child(div().min_w(0).truncate().child(label))
-          .child(div().flex_none().font_normal().text_size(MICRO).text_color(t.dim).child(String(m.groups[value ?? "all"])));
-      }));
-  }
-
   render(t) {
     const m = model();
     setAgentOrder(m.order);
     const current = currentId();
-    const folded = new Set(shared("fleet.folded") ?? []);
     const out = [];
     if (m.data.error) out.push(div().flex_none().px(8).py(6).text_size(SMALL).text_color(t.blocked).child(`The machines could not be asked: ${m.data.error}`));
+    if (m.card) out.push(card(t, m, m.card, holds(m.card, current)));
     // A section with nothing in it is not drawn: what the queue shows is what there is.
-    for (const s of m.sections.filter(s => s.rows.length)) {
-      const shut = folded.has(s.key);
-      const wakes = s.rows.filter(r => r.id.startsWith("e:"));
-      // The ended children in Finished, which a click clears; the stage keeps the one it shows.
-      const ended = s.key === "done" ? s.rows.filter(r => r.kind === "child").map(r => r.id.slice(2)) : [];
-      out.push(h_flex().id(`section-${s.key}`).flex_none().h(26).mt(out.length ? 8 : 0).pl(8).pr(5).gap(7).items_center().rounded(7).cursor_pointer().text_size(LABEL)
-        .hover(x => x.bg(t.hover)).tooltip(shut ? `Show ${s.label}` : `Hide ${s.label}`)
-        .on_click(() => setShared("fleet.folded", shut ? [...folded].filter(key => key !== s.key) : [...folded, s.key]))
-        .child(div().font_medium().text_color(TONE[s.key] ? t[TONE[s.key]] : t.muted).child(s.label))
-        .child(div().text_color(t.dim).child(String(s.count)))
+    for (const s of shownSections(m)) {
+      const wakes = s.action === "seen" ? [...new Set(m.sections.find(x => x.key === s.key).rows.map(r => r.machine))] : [];
+      out.push(h_flex().id(`section-${s.fold}`).flex_none().h(26).mt(out.length ? 8 : 0).pl(8).pr(5).gap(7).items_center().rounded(7).cursor_pointer().text_size(LABEL)
+        .hover(x => x.bg(t.hover)).tooltip(s.shut ? `Show ${s.label}` : `Hide ${s.label}`)
+        .on_click(() => toggleFold(s.fold, s.start))
+        .when(s.shut, el => el.child(icon("chevron-right", 12).text_color(t.dim)))
+        .child(div().font_medium().text_color(s.tone ? t[s.tone] : t.muted).child(s.label))
+        .child(div().min_w(0).truncate().text_color(t.dim).child(s.shut && s.note ? s.note : String(s.count)))
         .child(div().flex_1())
-        .when(wakes.length > 0, el => el.child(action(t, "seen-all", "check-check", "Mark every failed wake seen", () => dismiss(wakes.map(r => r.machine)))))
-        .when(ended.length > 0, el => el.child(action(t, "read-all", "check-check", "Clear the finished children", () => markRead(ended))))
-        .when(shut, el => el.child(h_flex().size(20).flex_none().items_center().justify_center().child(icon("chevron-right", 13).text_color(t.dim)))));
-      if (shut) continue;
+        .when(wakes.length > 0, el => el.child(action(t, `seen-${s.fold}`, "check-check", "Mark these failed wakes seen", () => dismiss(wakes)))));
       for (const r of s.rows) {
-        // A Pot's failed wakes can be marked seen from the row, without opening them.
-        const wake = r.id.startsWith("e:");
-        out.push(row(t, r, {
-          current: r.id === current,
-          onClick: r.pick ? () => open(r.pick) : null,
-          onHover: wake ? (over, cx) => { if (over) this.hovered = r.id; else if (this.hovered === r.id) this.hovered = null; cx.notify(); } : null,
-          actions: wake && this.hovered === r.id ? [action(t, `seen-${r.machine}`, "check", "Mark seen", () => { this.hovered = null; dismiss([r.machine]); })] : null,
+        const folder = r.kind === "folder";
+        out.push(row(t, folder ? { ...r, shut: isShut(r.fold, r.shut) } : r, {
+          current: holds(r, current),
+          onClick: folder ? () => toggleFold(r.fold, r.shut) : r.pick ? () => open(r.pick) : null,
         }));
       }
     }
-    if (!out.length) out.push(div().flex_none().px(8).py(6).text_size(SMALL).text_color(t.dim)
-      .child(!m.data.self ? "Asking the machines" : shared("fleet.kind") || shared("fleet.machine") ? "Nothing here matches what you narrowed the list to." : "Nothing runs and nothing waits."));
+    if (!out.length) out.push(div().flex_none().px(8).py(6).text_size(SMALL).text_color(t.dim).child(!m.data.self ? "Asking the machines" : "Nothing runs and nothing waits."));
     return v_flex().id("fleet-queue").size_full().min_h(0).px(6).pb(6).text_color(t.foreground)
-      .child(this.kinds(t, m))
-      .child(v_flex().id("fleet-queue-rows").flex_1().min_h(0).overflow_y_scrollbar().mode("hover").children(out));
+      .child(views(t, m))
+      .child(v_flex().id(`fleet-queue-rows-${m.view}`).flex_1().min_h(0).overflow_y_scrollbar().mode("hover").children(out));
   }
 }
