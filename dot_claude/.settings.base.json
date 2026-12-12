@@ -17,12 +17,16 @@
       }
     ]
   },
-  "tui": "fullscreen",
-  "autoMemoryEnabled": false,
-  "theme": "auto",
   "modelSettings": {
     "claude-opus-5-5": {
+      "effortLevel": "xhigh",
       "autoCompactWindow": 400000
+    },
+    "claude-fable-5-2": {
+      "effortLevel": "xhigh"
     }
-  }
+  },
+  "tui": "fullscreen",
+  "autoMemoryEnabled": false,
+  "theme": "auto"
 }
