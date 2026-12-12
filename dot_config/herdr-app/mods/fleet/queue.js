@@ -72,6 +72,11 @@ function card(t, m, c, current) {
 }
 
 export class Queue {
+  constructor() {
+    // The folder label under the pointer, which shows its fold mark.
+    this.hovered = null;
+  }
+
   render(t) {
     const m = model();
     setAgentOrder(m.order);
@@ -95,6 +100,8 @@ export class Queue {
         out.push(row(t, folder ? { ...r, shut: isShut(r.fold, r.shut) } : r, {
           current: holds(r, current),
           onClick: folder ? () => toggleFold(r.fold, r.shut) : r.pick ? () => open(r.pick) : null,
+          onHover: folder ? (over, cx) => { if (over) this.hovered = r.id; else if (this.hovered === r.id) this.hovered = null; cx.notify(); } : null,
+          peek: this.hovered === r.id,
         }));
       }
     }

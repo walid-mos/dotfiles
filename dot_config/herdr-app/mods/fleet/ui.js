@@ -18,7 +18,8 @@ export const control = el => el.cursor_pointer().on_mouse_down("left", (_e, cx) 
 
 /**
  * The state of a row, on its right: a ring that turns (working), a dot (needs you), a triangle (error), a check
- * (finished), a cross (exited with an error), a small dot (a program running), a dashed ring (unknown), a ring (quiet).
+ * (finished), a cross (exited with an error), a small dot (a program running), a dashed ring (unknown); nothing for
+ * what is quiet, which its section already says.
  */
 export function mark(t, s) {
   const slot = h_flex().size(14).flex_none().items_center().justify_center();
@@ -31,35 +32,30 @@ export function mark(t, s) {
     case "run": return slot.child(div().size(6).rounded_full().bg(t.ansi4));
     case "off": return slot.child(div().size(8).rounded_full().border(1.5).border_dashed().border_color(t.dim));
     case "none": return div().w(0);
-    default: return slot.child(div().size(8).rounded_full().border(1.5).border_color(t.dim));
+    default: return slot;
   }
 }
 
 /**
  * What a row stands for, on its left: a folder (whether it is folded, and its own icon), a Pot (the bot), one of its
  * children (its id), a failed wake (the warning), a routine, an unreachable machine, or the program a terminal runs
- * (an agent's own mark, a shell).
+ * (an agent's own mark, a shell), drawn `size` px wide.
  */
-export function identity(t, r) {
+export function identity(t, r, size = 15) {
   if (r.kind === "folder") return h_flex().gap(6).flex_none().items_center()
     .child(icon(r.shut ? "chevron-right" : "chevron-down", 12).text_color(t.dim))
     .when(Boolean(r.icon), el => el.child(icon(r.icon, 13).text_color(t.muted)));
   if (r.chip) return h_flex().h(17).px(5).flex_none().items_center().rounded(5).bg(tint(t.accent, 0.14)).text_color(t.accent)
     .font_family(mono()).text_size(MICRO).font_medium().child(r.chip);
-  const slot = h_flex().size(18).flex_none().items_center().justify_center();
+  const slot = h_flex().size(size + 3).flex_none().items_center().justify_center();
   if (r.kind === "pot") return slot.child(icon("bot", 16).text_color(t.accent));
   if (r.kind === "error") return slot.child(icon("alert", 15).text_color(t.blocked));
   if (r.kind === "machine") return slot.child(icon("ban", 14).text_color(t.dim));
   if (r.kind === "routine") return slot.child(icon("repeat", 14).text_color(t.dim));
   const p = r.program;
-  if (p?.icon) return slot.child(p.tint ? svg(p.icon).size(15).flex_none().text_color(r.kind === "agent" ? t.foreground : t.muted) : image(p.icon).size(15).flex_none());
-  return slot.child(icon("terminal", 14).text_color(t.muted));
+  if (p?.icon) return slot.child(p.tint ? svg(p.icon).size(size).flex_none().text_color(r.kind === "agent" ? t.foreground : t.muted) : image(p.icon).size(size).flex_none());
+  return slot.child(icon("terminal", size - 1).text_color(t.muted));
 }
-
-// One column of the lines that tie a row to what started it: "│" passes by, "├" and "└" reach the row.
-const branch = (t, line, height) => div().relative().w(18).h(height).flex_none()
-  .when(line === "│" || line === "├", el => el.child(div().absolute().left(8).top(0).bottom(0).border_l(1.5).border_color(t.input)))
-  .when(line === "├" || line === "└", el => el.child(div().absolute().left(8).top(0).w(9).h(height / 2).border_l(1.5).border_b(1.5).rounded_bl(6).border_color(t.input)));
 
 /** A count beside a title: how many failed wakes a row stands for. */
 export const count = (t, n, color) => h_flex().h(16).min_w(16).px(5).flex_none().items_center().justify_center().rounded_full()
@@ -75,24 +71,36 @@ export const action = (t, id, name, tip, onClick) => h_flex().id(id).size(20).fl
 /**
  * One line of the queue: what it is, its title, what follows the title when there is room, one figure and its state
  * on the right. The title keeps its width first; the rest of what the row knows is its hover text. `actions` take
- * the figure's place (while the pointer is on the row).
+ * the figure's place (while the pointer is on the row). Two kinds are drawn quieter: a folder is a label over its
+ * rows (its fold mark shows while it is folded or `peek`, the pointer on it), and what a terminal started is a short
+ * dim line under it, its state beside its name.
  */
-export function row(t, r, { current = false, onClick = null, onHover = null, actions = null } = {}) {
-  const small = r.kind === "worker" || (r.kind === "folder" && !r.icon);
-  const height = small ? 26 : 30;
-  const quiet = !current && (r.quiet || small || r.kind === "terminal" || r.kind === "machine" || r.s === "idle" || r.s === "off");
-  return h_flex().id(`row-${r.id}`).relative().flex_none().h(height).px(8).gap(7).items_center().rounded(7).overflow_hidden()
-    .when(Boolean(r.indent), el => el.pl(26))
-    .text_size(small ? SMALL : TEXT)
+export function row(t, r, { current = false, onClick = null, onHover = null, actions = null, peek = false } = {}) {
+  const base = (height, radius) => h_flex().id(`row-${r.id}`).relative().flex_none().h(height).items_center().rounded(radius).overflow_hidden()
     .when(Boolean(r.tip), el => el.tooltip(r.tip))
     .when(Boolean(r.faded), el => el.opacity(0.5))
     .when(current, el => el.bg(t.selected).child(div().absolute().left(0).top(0).bottom(0).w(2).bg(t.accent)))
     .when(Boolean(onClick), el => el.cursor_pointer().on_click(onClick).when(!current, x => x.hover(s => s.bg(t.hover))))
-    .when(Boolean(onHover), el => el.on_hover(onHover))
-    .children((r.lines ?? []).map(line => branch(t, line, height)))
+    .when(Boolean(onHover), el => el.on_hover(onHover));
+  if (r.kind === "folder" && r.icon === "folder") return base(24, 6).mt(6).px(8).gap(6).text_size(LABEL)
+    .child(div().flex_none().font_semibold().text_color(t.muted).child(r.t))
+    .child(div().min_w(0).truncate().font_family(mono()).text_size(MICRO).text_color(t.dim).child(r.sub ?? ""))
+    .child(div().flex_1())
+    .when(r.shut || peek, el => el.child(icon(r.shut ? "chevron-right" : "chevron-down", 11).text_color(t.dim)));
+  // Under the title of what started it, one step further for each level.
+  if (r.kind === "worker" || (r.kind === "folder" && !r.icon)) return base(22, 6).pl(33 + ((r.d ?? 1) - 1) * 14).pr(8).gap(6).text_size(LABEL).text_color(t.dim)
+    .child(r.kind === "folder" ? icon(r.shut ? "chevron-right" : "chevron-down", 11).text_color(t.dim) : identity(t, r, 12))
+    .child(div().min_w(0).truncate().child(r.t))
+    .child(mark(t, r.s))
+    .child(div().flex_1())
+    .when(Boolean(r.meta), el => el.child(div().flex_none().text_color(r.exited ? t.blocked : t.dim).child(r.meta)));
+  const quiet = !current && (r.quiet || r.kind === "terminal" || r.kind === "machine" || r.s === "idle" || r.s === "off");
+  return base(30, 7).px(8).gap(7)
+    .when(Boolean(r.indent), el => el.pl(26))
+    .text_size(TEXT)
     .child(identity(t, r))
-    .child(div().min_w(0).truncate().text_color(r.kind === "folder" ? (r.icon === "folder" ? t.foreground : t.dim) : quiet ? t.muted : t.foreground)
-      .when(r.kind === "pot" || r.icon === "folder", el => el.font_medium()).child(r.t))
+    .child(div().min_w(0).truncate().text_color(r.kind === "folder" ? t.dim : quiet ? t.muted : t.foreground)
+      .when(r.kind === "pot", el => el.font_medium()).child(r.t))
     .when(Boolean(r.count), el => el.child(count(t, r.count, t.blocked)))
     // What follows the title shows only when at least SUB px are left for it. With less it wraps to a second line,
     // which the row's height hides: no stub of two letters.
@@ -101,8 +109,8 @@ export function row(t, r, { current = false, onClick = null, onHover = null, act
       .child(div().flex_grow(1).flex_basis(SUB).min_w(SUB).truncate().text_size(SMALL).text_color(r.warn ? t.blocked : t.dim).child(r.sub ?? "")))
     .when(Boolean(actions), el => el.children(actions))
     .when(!actions && Boolean(r.meta), el => el.child(div().flex_none().text_size(SMALL).text_color(t.dim).child(r.meta)))
-    // A failed wake's warning is already its icon.
-    .child(r.kind === "error" ? div().w(0) : mark(t, r.s));
+    // A failed wake's warning is already its icon; an unreachable machine's section already says it.
+    .child(r.kind === "error" ? div().w(0) : r.kind === "machine" ? div().size(14).flex_none() : mark(t, r.s));
 }
 
 /** A state in words, in its colour: "Working · 5 min", "Finished 2 h ago". */

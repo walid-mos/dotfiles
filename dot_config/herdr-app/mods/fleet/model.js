@@ -80,11 +80,8 @@ export const holds = (row, id) => row.id === id || Boolean(row.ids?.includes(id)
 /** The failed wakes of a Pot the person has not seen: the ones after `since`, whose error the bot did not carry on from. */
 export const failed = (pot, errors, since) => (pot?.wakes ?? []).filter(w => w.error && w.at > since && errors[w.id]?.serious !== false);
 
-// nodes: [{ row, kids: [node] }] -> the rows in order, each with the tree lines that lead to it ("├" "└" "│" "").
-const nest = (nodes, lead = []) => nodes.flatMap((n, i) => {
-  const last = i === nodes.length - 1;
-  return [{ ...n.row, lines: [...lead, last ? "└" : "├"], d: lead.length + 1 }, ...nest(n.kids ?? [], [...lead, last ? "" : "│"])];
-});
+// nodes: [{ row, kids: [node] }] -> the rows in order, each with its depth (1 for what is directly under its parent).
+const nest = (nodes, d = 1) => nodes.flatMap(n => [{ ...n.row, d }, ...nest(n.kids ?? [], d + 1)]);
 
 // A row counts when it stands for something of its own: not a terminal started by what is above it, not a folder,
 // not a stale copy.
@@ -97,7 +94,7 @@ const section = (key, label, tone, rows, extra = {}) => ({ key, label, tone, row
  *          pick (what the stage shows, or null), view ("agents" or a Pot's name; null for the agents) }
  *
  * A row is one line: { id, machine, s (state), t (title), sub (what follows the title, when there is room),
- * warn (sub is a problem), meta (right-hand text), tip (what a hover says), d (depth), lines (its tree lines), faded,
+ * warn (sub is a problem), meta (right-hand text), tip (what a hover says), d (how deep it is under what started it), faded,
  * quiet, indent, kind ("pot" | "child" | "agent" | "terminal" | "worker" | "error" | "machine" | "routine" | "folder"),
  * program (what draws its icon), chip (a child's id), count (a figure after the title), pick (what a click opens),
  * ids (the other ids it stands for), fold (a folder's key), shut (whether that folder starts folded), icon (a
@@ -297,7 +294,8 @@ export function build(input) {
         kids: owned.get(c.id).map(k => ({ row: { ...helperRow(k), of: c.id } })),
       })),
       ...children.filter(c => c.state === "other").map(c => ({ row: childRow(c, { s: "off", sub: c.extras.join(", "), warn: false }) })),
-      ...free.map(k => ({ row: helperRow(k) })),
+      // A terminal that works for no child is a row of its own.
+      ...free.map(k => ({ row: { ...helperRow(k), kind: "terminal" } })),
     ]);
 
     // The failed wakes not seen yet, one row per cause: errors that differ only by a number ("this one has 2116
@@ -386,8 +384,8 @@ export function build(input) {
   }
   const rest = [...folders.values()].flatMap(f => [
     { id: f.key, kind: "folder", fold: f.key, shut: false, icon: "folder", machine: f.machine, s: "none", t: f.project ?? "no folder",
-      sub: away(f.machine, f.branch), meta: String(f.entries.length), tip: [f.machine, f.project, f.branch].filter(Boolean).join(" · "), pick: null },
-    ...f.entries.flat().map(row => ({ ...row, in: row.in ?? f.key, indent: true, sub: row.kind === "worker" ? row.sub : "" })),
+      sub: away(f.machine, f.branch), meta: "", tip: [plural(f.entries.length, "agent"), f.machine, f.project, f.branch].filter(Boolean).join(" · "), pick: null },
+    ...f.entries.flat().map(row => ({ ...row, in: row.in ?? f.key, sub: row.kind === "worker" ? row.sub : "" })),
   ]);
   const offline = machines.filter(name => !isPot.has(name) && !reachable(name))
     .map(name => ({ id: `m:${name}`, machine: name, s: "off", kind: "machine", t: name, sub: "", meta: links[name]?.since_ms ? `since ${stamp(links[name].since_ms, now)}` : "",
