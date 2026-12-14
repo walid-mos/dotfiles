@@ -86,25 +86,32 @@ export class Queue {
     if (m.card) out.push(card(t, m, m.card, holds(m.card, current)));
     // A section with nothing in it is not drawn: what the queue shows is what there is. Its heading reads as a divider
     // (small capitals, its count, a rule across), so that it is not taken for one of the folder names under it.
+    // What needs a decision is a tray of its own, tinted in its colour, so that it catches the eye from afar.
     for (const s of shownSections(m)) {
       const wakes = s.action === "seen" ? [...new Set(m.sections.find(x => x.key === s.key).rows.map(r => r.machine))] : [];
-      out.push(h_flex().id(`section-${s.fold}`).flex_none().h(26).mt(out.length ? 8 : 0).pl(8).pr(5).gap(7).items_center().rounded(7).cursor_pointer().text_size(LABEL)
+      const tray = s.tone === "blocked";
+      const gap = out.length ? 8 : 0;
+      const heading = h_flex().id(`section-${s.fold}`).flex_none().h(26).pl(8).pr(5).gap(7).items_center().rounded(7).cursor_pointer().text_size(LABEL)
         .hover(x => x.bg(t.hover)).tooltip(s.shut ? `Show ${s.label}` : `Hide ${s.label}`)
         .on_click(() => toggleFold(s.fold, s.start))
         .when(s.shut, el => el.child(icon("chevron-right", 12).text_color(t.dim)))
+        .when(tray, el => el.child(icon("alert", 12).text_color(t.blocked)))
         .child(div().flex_none().text_size(MICRO).font_semibold().text_color(s.tone ? t[s.tone] : t.muted).child(s.label.toUpperCase()))
-        .child(div().flex_none().max_w(200).truncate().text_size(MICRO).text_color(t.dim).child(s.shut && s.note ? s.note : String(s.count)))
-        .child(div().flex_1().min_w(12).h(1).bg(t.border))
-        .when(wakes.length > 0, el => el.child(action(t, `seen-${s.fold}`, "check-check", "Mark these failed wakes seen", () => dismiss(wakes)))));
-      for (const r of s.rows) {
+        .child(tray ? count(t, s.count, t.blocked) : div().flex_none().max_w(200).truncate().text_size(MICRO).text_color(t.dim).child(s.shut && s.note ? s.note : String(s.count)))
+        .child(div().flex_1().min_w(12).h(1).when(!tray, el => el.bg(t.border)))
+        .when(wakes.length > 0, el => el.child(action(t, `seen-${s.fold}`, "check-check", "Mark these failed wakes seen", () => dismiss(wakes))));
+      const rows = s.rows.map(r => {
         const folder = r.kind === "folder";
-        out.push(row(t, folder ? { ...r, shut: isShut(r.fold, r.shut) } : r, {
+        return row(t, folder ? { ...r, shut: isShut(r.fold, r.shut) } : r, {
           current: holds(r, current),
           onClick: folder ? () => toggleFold(r.fold, r.shut) : r.pick ? () => open(r.pick) : null,
           onHover: folder ? (over, cx) => { if (over) this.hovered = r.id; else if (this.hovered === r.id) this.hovered = null; cx.notify(); } : null,
           peek: this.hovered === r.id,
-        }));
-      }
+        });
+      });
+      if (tray) out.push(v_flex().flex_none().mt(gap).p(3).rounded(10).border(1).border_color(tint(t.blocked, 0.3)).bg(tint(t.blocked, 0.07))
+        .child(heading).children(rows));
+      else out.push(heading.mt(gap), ...rows);
     }
     if (!out.length) out.push(div().flex_none().px(8).py(6).text_size(SMALL).text_color(t.dim).child(!m.data.self ? "Asking the machines" : "Nothing runs and nothing waits."));
     return v_flex().id("fleet-queue").size_full().min_h(0).px(6).pb(6).text_color(t.foreground)

@@ -17,7 +17,7 @@ export const mono = () => settings().font ?? "JetBrains Mono";
 export const control = el => el.cursor_pointer().on_mouse_down("left", (_e, cx) => cx.stop_propagation());
 
 /**
- * The state of a row, on its right: a ring that turns (working), a dot (needs you), a triangle (error), a check
+ * The state of a row, on its right: a ring that turns (working), a dot that breathes (needs you), a triangle (error), a check
  * (finished), a cross (exited with an error), a small dot (a program running), a dashed ring (unknown); nothing for
  * what is quiet, which its section already says.
  */
@@ -25,7 +25,7 @@ export function mark(t, s) {
   const slot = h_flex().size(14).flex_none().items_center().justify_center();
   switch (s) {
     case "working": return slot.child(spinner(t));
-    case "blocked": return slot.child(div().size(8).rounded_full().bg(t.blocked));
+    case "blocked": return slot.child(div().size(8).rounded_full().bg(t.blocked).loop("opacity", { from: 0.35, to: 1, period: 1600 }));
     case "error": return slot.child(icon("alert", 13).text_color(t.blocked));
     case "done": return slot.child(icon("check", 13).text_color(t.done));
     case "exit": return slot.child(icon("x", 11).text_color(t.blocked));
