@@ -11,6 +11,13 @@ const bare = address => address.slice(address.lastIndexOf("/") + 1);
 export const machineOf = (address, self) => address.includes("/") ? address.slice(0, address.indexOf("/")) : self;
 // The same title rule as Herdr's own agents list: a leading status mark is not part of the name.
 const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]️?(?=\s)|(?!(?:\p{Emoji}️|[#*]⃣))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
+export function nativeAgentTitle(agent, cwd) {
+  const folder = cwd?.split("/").at(-1);
+  let title = clean(agent.title).replace(/^π\s*-\s*/u, "");
+  if (agent.app === "pi" && folder && title.endsWith(` - ${folder}`)) title = title.slice(0, -folder.length - 3);
+  return title && ![agent.address, bare(agent.address), project(cwd), folder, agent.program?.name].includes(title) ? title : null;
+}
+
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : word === "child" ? "ren" : "s"}`;
 // What woke a Pot, in the words of `pots trace`, said plainly.
 const KIND = { timer: "a wake it set itself", relevant: "a message it judged relevant", steer: "a message while it worked", interaction: "a message for it", routine: "a routine" };
@@ -115,10 +122,20 @@ const section = (key, label, tone, rows, extra = {}) => ({ key, label, tone, row
 export function build(input) {
   const { now, self, machines, links, spaces, agents, terminals, panes, finished, pots, errors, seen, pick: shown = null, view: asked = null } = input;
   const from = now - PAST, to = now + FUTURE;
+  const tabsById = new Map(spaces.flatMap(space => space.tabs.map(tab => [tab.id, tab])));
   const places = new Map(spaces.flatMap(space => space.tabs.map(tab => [tab.id, `${space.name} / ${tab.name}`])));
+  const paneCounts = new Map();
+  for (const pane of panes) paneCounts.set(pane.tab, (paneCounts.get(pane.tab) ?? 0) + 1);
+  const terminalOf = new Map(terminals.map(terminal => [terminal.address, terminal]));
   const paneOf = new Map(panes.filter(p => p.terminal).map(p => [p.terminal, p]));
   const paneById = new Map(panes.map(p => [p.pane, p]));
   const listed = new Map(agents.map(a => [a.address, a]));
+  const agentTitle = a => {
+    const pane = paneById.get(a.pane);
+    const tab = tabsById.get(a.tab);
+    return pane?.name || (paneCounts.get(a.tab) === 1 && tab?.named ? tab.name : null)
+      || nativeAgentTitle(a, pane?.cwd) || terminalOf.get(a.address)?.labels?.["agent.title"];
+  };
   const potMachines = machines.filter(name => pots[name]?.pots);
   const isPot = new Set(potMachines);
   // A machine nobody has asked about yet counts as reachable: only a refused connection says otherwise.
@@ -183,15 +200,11 @@ export function build(input) {
     const pane = paneById.get(a.pane);
     const folder = project(pane?.cwd);
     const app = a.program?.name ?? a.app ?? "Agent";
-    const live = clean(a.title);
-    // A title that only repeats the terminal's address or its folder ("π - agent") says less than the program's name.
-    const said = live.replace(/^π\s*-\s*/u, "");
-    const named = Boolean(said) && said !== a.address && said !== bare(a.address) && said !== folder && said !== pane?.cwd?.split("/").at(-1);
     const place = `${a.space_name} / ${a.tab_name}`;
     order.push(a.address);
     file({
       id: `t:${a.address}`, machine, s: a.status, kind: "agent", program: a.program ?? null, address: a.address, tab: a.tab, project: folder, branch: pane?.branch ?? null,
-      t: named ? live : app, sub: away(machine, folder), meta: a.since ? span(now - a.since) : "", since: a.since,
+      t: agentTitle(a) || app, sub: away(machine, folder), meta: a.since ? span(now - a.since) : "", since: a.since,
       tip: ["Agent", app, machine, place, pane?.cwd, pane?.branch].filter(Boolean).join(" · "), pick: { type: "pane", pane: a.pane, terminal: a.address },
     }, kids, state);
   }
@@ -223,7 +236,7 @@ export function build(input) {
       role: pot?.status?.bots?.[0]?.role ?? null, wakes: [], runs: [], done: [], blocked: [], exits: [], due: [] };
     for (const a of agents) {
       if (machineOf(a.address, self) !== name || !a.since) continue;
-      const label = clean(a.title) || `${a.space_name} / ${a.tab_name}`;
+      const label = agentTitle(a) || `${a.space_name} / ${a.tab_name}`;
       if (a.status === "working") lane.runs.push({ from: a.since, title: `${label} · working since ${clock(a.since)}` });
       else if (a.status === "blocked") lane.blocked.push({ at: a.since, title: `${label} · needs you since ${clock(a.since)}` });
       else if (a.since >= from) lane.done.push({ at: a.since, title: `${label} · finished at ${clock(a.since)}` });

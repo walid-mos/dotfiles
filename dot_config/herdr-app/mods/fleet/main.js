@@ -5,6 +5,7 @@
 import { View } from "gpui-kit";
 import { checking, exec, nextCommand, notify, props, theme } from "herdr";
 import { Machines, bar, openMachines } from "./bar.js";
+import { AgentNamer } from "./naming.js";
 import { Queue, top } from "./queue.js";
 import { Detail, head } from "./stage.js";
 import { Poller, cycleView, data, step, toggleTimeline } from "./store.js";
@@ -19,6 +20,7 @@ export default class Fleet extends View {
     else if (this.view === "machines") this.part = new Machines(cx, !checking());
     if (!p.poll || checking()) return;
     this.poller = new Poller(cx);
+    new AgentNamer(cx);
     cx.spawn(async cx => {
       for (;;) {
         const command = await nextCommand();
