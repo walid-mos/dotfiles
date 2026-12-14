@@ -1,738 +1,536 @@
-#!/usr/bin/env python3
-"""Sync ~/Documents/Pots/<pot>/{inbox,outbox} with domain Pots over SSH.
+#!/usr/bin/env bash
+# Sync ~/Documents/Pots/<pot>/{inbox,outbox} with domain Pots over SSH.
+#
+# - inbox/  : strict one-way Mac -> Pot (--delete, --no-links, waits for iCloud downloads, quota 4 GiB)
+# - outbox/ : strict one-way Pot -> Mac via private 0700 staging outside iCloud, validated locally
+#             (no symlinks/specials, non-executable 0600 files, quota 2 GiB), then mirrored into iCloud.
 
-Trust boundary:
-- Trusted side: mac-studio user running this script (holds SSH keys and iCloud Drive access).
-- Untrusted side: Pot VMs (`perso`, `nextnode`, `accor`).
-- Only this Python process touches `~/Documents/Pots`; `rsync` operates strictly between
-  private 0700 staging directories under `~/Library/Caches/pots-sync/` and the Pots.
-- `inbox/` is strictly one-way Mac -> Pot (`--delete`, `--no-links`, skips while iCloud files
-  are still dataless or `.icloud` placeholders, refuses on PermissionError/TCC denial, and
-  enforces size/file quotas).
-- `outbox/` is strictly one-way Pot -> Mac, pulled first into an isolated 0700 staging
-  directory outside iCloud Drive, validated locally on the Mac (no symlinks, no specials,
-  no execute bits, bounded size and file count), and only then mirrored into iCloud Drive.
-"""
+set -euo pipefail
 
-from __future__ import annotations
+readonly POTS=(perso nextnode accor)
+readonly ROOT_DIR="$HOME/Documents/Pots"
+readonly CACHE_DIR="$HOME/Library/Caches/pots-sync"
+readonly TMP_DIR="$CACHE_DIR/tmp"
+readonly ALERT_DIR="$CACHE_DIR/alerts"
+readonly ALERT_SCRIPT="$HOME/.pi/agent/skills/alerts/scripts/send-alert.sh"
 
-import argparse
-import fcntl
-import json
-import os
-import shutil
-import signal
-import stat
-import subprocess
-import sys
-import time
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+readonly RSYNC_BIN="/opt/homebrew/bin/rsync"
+readonly BRCTL_BIN="/usr/bin/brctl"
 
-POTS: Tuple[str, ...] = ("perso", "nextnode", "accor")
-ROOT_DIR = Path.home() / "Documents" / "Pots"
-CACHE_DIR = Path.home() / "Library" / "Caches" / "pots-sync"
-ALERT_STATE_PATH = CACHE_DIR / "alert-state.json"
-ALERT_SCRIPT = Path.home() / ".pi" / "agent" / "skills" / "alerts" / "scripts" / "send-alert.sh"
+readonly MAX_INBOX_KB=$((4 * 1024 * 1024))   # 4 GiB
+readonly MAX_INBOX_FILES=10000
+readonly MAX_OUTBOX_KB=$((2 * 1024 * 1024))  # 2 GiB
+readonly MAX_OUTBOX_FILES=5000
+readonly MAX_SINGLE_OUTBOX_FILE="500M"
 
-RSYNC_BIN = "/opt/homebrew/bin/rsync"
-BRCTL_BIN = "/usr/bin/brctl"
+readonly INBOX_SCAN_SECONDS=3
+readonly OUTBOX_POLL_SECONDS=30
+readonly RSYNC_IO_TIMEOUT=60
+readonly TRANSIENT_ALERT_THRESHOLD=6
 
-# macOS <sys/stat.h>: SF_DATALESS marks an iCloud FileProvider placeholder not yet materialized locally.
-SF_DATALESS = 0x40000000
+readonly SSH_RSH="/usr/bin/ssh -o BatchMode=yes -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no -o RequestTTY=no -o StrictHostKeyChecking=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=2"
 
-MAX_INBOX_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB per Pot (guards 24 GiB Pot disk)
-MAX_INBOX_FILES = 10_000
-MAX_OUTBOX_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB per Pot (guards Mac / iCloud quota)
-MAX_OUTBOX_FILES = 5_000
-MAX_SINGLE_OUTBOX_FILE = "500M"
-
-INBOX_SCAN_INTERVAL_SECONDS = 3.0
-OUTBOX_POLL_INTERVAL_SECONDS = 30.0
-RSYNC_IO_TIMEOUT_SECONDS = 60
-SUBPROCESS_TIMEOUT_SECONDS = 180
-TRANSIENT_ALERT_THRESHOLD = 6  # ~3 min of consecutive failures before alerting
-
-METADATA_EXCLUDES: Tuple[str, ...] = (
-    ".DS_Store",
-    "._*",
-    "*.icloud",
-    ".localized",
-    ".Spotlight-V100",
-    ".Trashes",
-    ".fseventsd",
+readonly RSYNC_EXCLUDES=(
+  --exclude=.DS_Store
+  --exclude=._*
+  --exclude=*.icloud
+  --exclude=.localized
+  --exclude=.Spotlight-V100
+  --exclude=.Trashes
+  --exclude=.fseventsd
 )
 
-SSH_RSH = (
-    "/usr/bin/ssh"
-    " -o BatchMode=yes"
-    " -o ForwardAgent=no"
-    " -o ForwardX11=no"
-    " -o ClearAllForwardings=yes"
-    " -o PermitLocalCommand=no"
-    " -o RequestTTY=no"
-    " -o StrictHostKeyChecking=yes"
-    " -o ConnectTimeout=5"
-    " -o ServerAliveInterval=15"
-    " -o ServerAliveCountMax=2"
-)
-
-_STOP_REQUESTED = False
-
-
-class SyncError(Exception):
-    def __init__(self, message: str, *, immediate_alert: bool = False) -> None:
-        super().__init__(message)
-        self.immediate_alert = immediate_alert
-
-
-def log(message: str) -> None:
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    print(f"[{ts}] {message}", flush=True)
-
-
-def _raise_oserror(err: OSError) -> None:
-    raise err
-
-
-def ensure_private_dir(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    os.chmod(path, 0o700)
-
-
-def exclude_args() -> List[str]:
-    args: List[str] = []
-    for pattern in METADATA_EXCLUDES:
-        args.extend(["--exclude", pattern])
-    return args
-
-
-def is_ignored_metadata(name: str) -> bool:
-    return (
-        name in (".DS_Store", ".localized", ".Spotlight-V100", ".Trashes", ".fseventsd")
-        or name.startswith("._")
-    )
-
-
-def format_bytes(num_bytes: int) -> str:
-    value = float(num_bytes)
-    for unit in ("B", "KiB", "MiB", "GiB"):
-        if value < 1024.0 or unit == "GiB":
-            return f"{value:.1f} {unit}"
-        value /= 1024.0
-    return f"{num_bytes} B"
-
-
-def load_alert_state() -> Dict[str, Dict[str, object]]:
-    if not ALERT_STATE_PATH.exists():
-        return {}
-    try:
-        data = json.loads(ALERT_STATE_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
-def save_alert_state(state: Dict[str, Dict[str, object]]) -> None:
-    ensure_private_dir(CACHE_DIR)
-    tmp = ALERT_STATE_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    tmp.replace(ALERT_STATE_PATH)
-
-
-def send_alert(severity: str, subject: str, body: str) -> None:
-    if not ALERT_SCRIPT.exists():
-        log(f"alert script missing ({ALERT_SCRIPT}); cannot send: {subject}")
-        return
-    try:
-        proc = subprocess.run(
-            [str(ALERT_SCRIPT), "--severity", severity, "--source", "pots-sync", subject],
-            input=body,
-            text=True,
-            capture_output=True,
-            timeout=60,
-            check=False,
-        )
-        if proc.returncode != 0:
-            log(f"alert send failed (rc={proc.returncode}): {proc.stderr.strip()}")
-    except (OSError, subprocess.SubprocessError) as err:
-        log(f"alert send exception: {err}")
-
-
-def record_failure(key: str, pot: str, message: str, *, immediate: bool) -> None:
-    state = load_alert_state()
-    entry = state.get(key, {})
-    count = int(entry.get("count", 0)) + 1
-    alerted = bool(entry.get("alerted", False))
-    last_message = str(entry.get("message", ""))
-
-    should_alert = (immediate and (not alerted or last_message != message)) or (
-        not immediate and not alerted and count >= TRANSIENT_ALERT_THRESHOLD
-    )
-    if should_alert:
-        severity = "error" if immediate else "warning"
-        body = (
-            f"- [ÉCHEC] {pot}: {message}\n"
-            f"- Échecs consécutifs : {count}\n"
-            f"Consulte les logs : ~/Library/Logs/pots-sync.log\n"
-            f"Pour tester manuellement : ~/.local/bin/pots-sync once {pot}\n"
-        )
-        send_alert(severity, f"pots-sync: {pot} ({key})", body)
-        alerted = True
-
-    state[key] = {"count": count, "alerted": alerted, "message": message}
-    save_alert_state(state)
-
-
-def record_success(key: str, pot: str) -> None:
-    state = load_alert_state()
-    entry = state.pop(key, None)
-    if entry is None:
-        return
-    save_alert_state(state)
-    if entry.get("alerted"):
-        body = (
-            f"- [RÉTABLI] {pot}: la synchronisation {key} fonctionne à nouveau.\n"
-            f"Consulte les logs : ~/Library/Logs/pots-sync.log\n"
-        )
-        send_alert("success", f"pots-sync: {pot} rétabli ({key})", body)
-
-
-def request_icloud_download(paths: Iterable[Path]) -> None:
-    if not Path(BRCTL_BIN).exists():
-        return
-    for path in list(paths)[:20]:
-        try:
-            subprocess.run(
-                [BRCTL_BIN, "download", str(path)],
-                capture_output=True,
-                timeout=10,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
-
-
-def inspect_local_inbox(inbox_dir: Path, pot: str) -> Tuple[bool, Dict[str, Tuple[int, int]], List[str]]:
-    """Inspect local inbox strictly (never swallowing PermissionError/TCC denial).
-
-    Returns (ready, files_map {rel_path: (size, mtime_ns)}, dirs_list [rel_path]).
-    """
-    try:
-        st_root = os.lstat(inbox_dir)
-    except PermissionError as err:
-        raise SyncError(
-            f"accès refusé à {inbox_dir} (permission macOS TCC manquante pour python3): {err}",
-            immediate_alert=True,
-        ) from err
-    except FileNotFoundError as err:
-        raise SyncError(f"{inbox_dir} n'existe pas", immediate_alert=True) from err
-
-    if stat.S_ISLNK(st_root.st_mode) or not stat.S_ISDIR(st_root.st_mode):
-        raise SyncError(f"{inbox_dir} doit être un dossier réel (pas un lien symbolique)", immediate_alert=True)
-
-    pending_icloud: List[Path] = []
-    files_map: Dict[str, Tuple[int, int]] = {}
-    dirs_list: List[str] = []
-    total_bytes = 0
-
-    try:
-        for root, dirs, files in os.walk(inbox_dir, followlinks=False, onerror=_raise_oserror):
-            root_path = Path(root)
-            rel_root = root_path.relative_to(inbox_dir)
-            kept_dirs: List[str] = []
-
-            for dname in sorted(dirs):
-                if is_ignored_metadata(dname):
-                    continue
-                dpath = root_path / dname
-                try:
-                    st = os.lstat(dpath)
-                except FileNotFoundError:
-                    continue
-                if stat.S_ISLNK(st.st_mode):
-                    log(f"{pot}/inbox: ignoring local symlink {dpath}")
-                    continue
-                if getattr(st, "st_flags", 0) & SF_DATALESS:
-                    pending_icloud.append(dpath)
-                    continue
-                kept_dirs.append(dname)
-                rel_dir = str((rel_root / dname) if str(rel_root) != "." else Path(dname))
-                dirs_list.append(rel_dir)
-            dirs[:] = kept_dirs
-
-            for fname in sorted(files):
-                if is_ignored_metadata(fname):
-                    continue
-                fpath = root_path / fname
-                if fname.endswith(".icloud"):
-                    pending_icloud.append(fpath)
-                    continue
-                try:
-                    st = os.lstat(fpath)
-                except FileNotFoundError:
-                    continue
-                if stat.S_ISLNK(st.st_mode):
-                    log(f"{pot}/inbox: ignoring local symlink {fpath}")
-                    continue
-                if getattr(st, "st_flags", 0) & SF_DATALESS:
-                    pending_icloud.append(fpath)
-                    continue
-                if stat.S_ISREG(st.st_mode):
-                    rel_file = str((rel_root / fname) if str(rel_root) != "." else Path(fname))
-                    files_map[rel_file] = (st.st_size, st.st_mtime_ns)
-                    total_bytes += st.st_size
-    except PermissionError as err:
-        raise SyncError(
-            f"accès refusé lors de la lecture de {inbox_dir} (permission macOS TCC manquante pour python3): {err}",
-            immediate_alert=True,
-        ) from err
-
-    if pending_icloud:
-        log(f"{pot}/inbox: waiting for {len(pending_icloud)} iCloud item(s) to finish downloading")
-        request_icloud_download(pending_icloud)
-        return False, files_map, dirs_list
-
-    if len(files_map) > MAX_INBOX_FILES:
-        raise SyncError(
-            f"quota inbox dépassé ({len(files_map)} fichiers > {MAX_INBOX_FILES})",
-            immediate_alert=True,
-        )
-    if total_bytes > MAX_INBOX_BYTES:
-        raise SyncError(
-            f"quota inbox dépassé ({format_bytes(total_bytes)} > {format_bytes(MAX_INBOX_BYTES)})",
-            immediate_alert=True,
-        )
-
-    return True, files_map, dirs_list
-
-
-def mirror_tree_python(
-    src_dir: Path,
-    dst_dir: Path,
-    files_map: Dict[str, Tuple[int, int]],
-    dirs_list: List[str],
-    *,
-    hardened_perms: bool,
-) -> int:
-    """Incrementally mirror validated files/dirs from src_dir to dst_dir using Python only.
-
-    Returns the number of filesystem changes applied to dst_dir.
-    """
-    changes = 0
-    dst_dir.mkdir(parents=True, exist_ok=True)
-    if hardened_perms:
-        os.chmod(dst_dir, 0o700)
-
-    expected_dirs = set(dirs_list)
-    expected_files = set(files_map.keys())
-
-    # 1. Ensure expected directories exist.
-    for rel_d in sorted(expected_dirs):
-        target = dst_dir / rel_d
-        if target.is_symlink() or (target.exists() and not target.is_dir()):
-            target.unlink()
-            changes += 1
-        if not target.exists():
-            target.mkdir(parents=True, exist_ok=True)
-            changes += 1
-        if hardened_perms:
-            os.chmod(target, 0o700)
-
-    # 2. Copy new or modified regular files (preserving mtime to keep incremental checks exact).
-    for rel_f, (src_size, src_mtime_ns) in sorted(files_map.items()):
-        src_path = src_dir / rel_f
-        dst_path = dst_dir / rel_f
-        dst_path.parent.mkdir(parents=True, exist_ok=True)
-        needs_copy = True
-        if dst_path.is_symlink() or dst_path.is_dir():
-            if dst_path.is_dir() and not dst_path.is_symlink():
-                shutil.rmtree(dst_path)
-            else:
-                dst_path.unlink()
-            changes += 1
-        elif dst_path.exists():
-            st_dst = os.lstat(dst_path)
-            if stat.S_ISREG(st_dst.st_mode) and st_dst.st_size == src_size and st_dst.st_mtime_ns == src_mtime_ns:
-                needs_copy = False
-                if hardened_perms and stat.S_IMODE(st_dst.st_mode) != 0o600:
-                    os.chmod(dst_path, 0o600)
-
-        if needs_copy:
-            shutil.copyfile(src_path, dst_path)
-            os.chmod(dst_path, 0o600)
-            os.utime(dst_path, ns=(src_mtime_ns, src_mtime_ns))
-            changes += 1
-
-    # 3. Remove unexpected files and directories (ignoring macOS metadata in destination).
-    for root, dirs, files in os.walk(dst_dir, topdown=False, followlinks=False, onerror=_raise_oserror):
-        root_path = Path(root)
-        rel_root = root_path.relative_to(dst_dir)
-
-        for fname in files:
-            if is_ignored_metadata(fname):
-                continue
-            rel_f = str((rel_root / fname) if str(rel_root) != "." else Path(fname))
-            if rel_f not in expected_files:
-                (root_path / fname).unlink()
-                changes += 1
-
-        for dname in dirs:
-            if is_ignored_metadata(dname):
-                continue
-            dpath = root_path / dname
-            rel_d = str((rel_root / dname) if str(rel_root) != "." else Path(dname))
-            if dpath.is_symlink():
-                dpath.unlink()
-                changes += 1
-            elif rel_d not in expected_dirs:
-                shutil.rmtree(dpath)
-                changes += 1
-
-    return changes
-
-
-def run_rsync(args: List[str], *, label: str) -> str:
-    try:
-        proc = subprocess.run(
-            args,
-            text=True,
-            capture_output=True,
-            timeout=SUBPROCESS_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as err:
-        raise SyncError(f"rsync timeout sur {label} après {SUBPROCESS_TIMEOUT_SECONDS}s") from err
-    except OSError as err:
-        raise SyncError(f"impossible d'exécuter rsync sur {label}: {err}", immediate_alert=True) from err
-
-    if proc.returncode not in (0, 24):
-        err_msg = (proc.stderr or proc.stdout).strip().splitlines()
-        detail = " | ".join(err_msg[-3:]) if err_msg else f"exit code {proc.returncode}"
-        raise SyncError(f"rsync échoué sur {label} (rc={proc.returncode}): {detail}")
-
-    return proc.stdout.strip()
-
-
-def sync_inbox(pot: str) -> str:
-    local_inbox = ROOT_DIR / pot / "inbox"
-    ready, files_map, dirs_list = inspect_local_inbox(local_inbox, pot)
-    if not ready:
-        return "waiting_icloud"
-
-    stage_dir = CACHE_DIR / pot / "inbox-stage"
-    ensure_private_dir(stage_dir)
-    mirror_tree_python(local_inbox, stage_dir, files_map, dirs_list, hardened_perms=True)
-
-    cmd = [
-        RSYNC_BIN,
-        "-rt",
-        "--delete",
-        "--mkpath",
-        "--no-links",
-        "--no-devices",
-        "--no-specials",
-        "--no-hard-links",
-        "--no-perms",
-        "--no-owner",
-        "--no-group",
-        "--no-xattrs",
-        "--no-acls",
-        "--chmod=Du=rwx,Dg=,Do=,Fu=rw,Fg=,Fo=",
-        "--itemize-changes",
-        f"--timeout={RSYNC_IO_TIMEOUT_SECONDS}",
-        "--rsync-path=/usr/bin/rsync",
-        "-e",
-        SSH_RSH,
-        *exclude_args(),
-        f"{stage_dir}/",
-        f"{pot}:/home/pot/inbox/",
-    ]
-    output = run_rsync(cmd, label=f"{pot}/inbox")
-    if output:
-        changed = [line for line in output.splitlines() if line.strip()]
-        log(f"{pot}/inbox -> synced {len(changed)} change(s)")
-    return "synced"
-
-
-def validate_and_harden_stage(stage_dir: Path) -> Tuple[Dict[str, Tuple[int, int]], List[str]]:
-    """Independently verify staged outbox files on the Mac before publishing into iCloud Drive."""
-    total_bytes = 0
-    files_map: Dict[str, Tuple[int, int]] = {}
-    dirs_list: List[str] = []
-
-    for root, dirs, files in os.walk(stage_dir, followlinks=False, onerror=_raise_oserror):
-        root_path = Path(root)
-        rel_root = root_path.relative_to(stage_dir)
-        os.chmod(root_path, 0o700)
-
-        for dname in sorted(dirs):
-            dpath = root_path / dname
-            st = os.lstat(dpath)
-            if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
-                raise SyncError(
-                    f"entrée non autorisée dans outbox stage: {dpath.relative_to(stage_dir)}",
-                    immediate_alert=True,
-                )
-            os.chmod(dpath, 0o700)
-            rel_d = str((rel_root / dname) if str(rel_root) != "." else Path(dname))
-            dirs_list.append(rel_d)
-
-        for fname in sorted(files):
-            fpath = root_path / fname
-            st = os.lstat(fpath)
-            if not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
-                raise SyncError(
-                    f"fichier spécial ou lien symbolique refusé dans outbox stage: {fpath.relative_to(stage_dir)}",
-                    immediate_alert=True,
-                )
-            total_bytes += st.st_size
-            rel_f = str((rel_root / fname) if str(rel_root) != "." else Path(fname))
-            files_map[rel_f] = (st.st_size, st.st_mtime_ns)
-            if len(files_map) > MAX_OUTBOX_FILES:
-                raise SyncError(
-                    f"quota outbox dépassé ({len(files_map)} fichiers > {MAX_OUTBOX_FILES})",
-                    immediate_alert=True,
-                )
-            if total_bytes > MAX_OUTBOX_BYTES:
-                raise SyncError(
-                    f"quota outbox dépassé ({format_bytes(total_bytes)} > {format_bytes(MAX_OUTBOX_BYTES)})",
-                    immediate_alert=True,
-                )
-            # Strip all execute/setuid/group/other bits unconditionally.
-            os.chmod(fpath, 0o600)
-
-    return files_map, dirs_list
-
-
-def sync_outbox(pot: str) -> str:
-    local_outbox = ROOT_DIR / pot / "outbox"
-    try:
-        if local_outbox.is_symlink():
-            raise SyncError(f"{local_outbox} ne doit pas être un lien symbolique", immediate_alert=True)
-        local_outbox.mkdir(parents=True, exist_ok=True)
-    except PermissionError as err:
-        raise SyncError(
-            f"accès refusé à {local_outbox} (permission macOS TCC manquante pour python3): {err}",
-            immediate_alert=True,
-        ) from err
-
-    stage_dir = CACHE_DIR / pot / "outbox-stage"
-    ensure_private_dir(stage_dir)
-
-    pull_cmd = [
-        RSYNC_BIN,
-        "-rt",
-        "--delete",
-        "--no-links",
-        "--no-devices",
-        "--no-specials",
-        "--no-hard-links",
-        "--no-perms",
-        "--no-owner",
-        "--no-group",
-        "--no-xattrs",
-        "--no-acls",
-        "--chmod=Du=rwx,Dg=,Do=,Fu=rw,Fg=,Fo=",
-        f"--max-size={MAX_SINGLE_OUTBOX_FILE}",
-        "--itemize-changes",
-        f"--timeout={RSYNC_IO_TIMEOUT_SECONDS}",
-        "--rsync-path=/usr/bin/rsync",
-        "-e",
-        SSH_RSH,
-        *exclude_args(),
-        f"{pot}:/home/pot/outbox/",
-        f"{stage_dir}/",
-    ]
-    run_rsync(pull_cmd, label=f"{pot}/outbox-pull")
-    files_map, dirs_list = validate_and_harden_stage(stage_dir)
-
-    try:
-        changes = mirror_tree_python(stage_dir, local_outbox, files_map, dirs_list, hardened_perms=True)
-    except PermissionError as err:
-        raise SyncError(
-            f"accès refusé lors de l'écriture dans {local_outbox} (permission macOS TCC manquante pour python3): {err}",
-            immediate_alert=True,
-        ) from err
-
-    if changes:
-        log(f"{pot}/outbox <- synced {changes} change(s)")
-    return "synced"
-
-
-def with_pot_lock(pot: str, fn) -> Tuple[bool, str]:
-    ensure_private_dir(CACHE_DIR)
-    lock_path = CACHE_DIR / f"{pot}.lock"
-    with open(lock_path, "w", encoding="utf-8") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        return fn()
-
-
-def run_pot_direction(pot: str, direction: str) -> bool:
-    key = f"{pot}:{direction}"
-
-    def _run() -> Tuple[bool, str]:
-        try:
-            status = sync_inbox(pot) if direction == "inbox" else sync_outbox(pot)
-            if status == "synced":
-                record_success(key, pot)
-            return True, status
-        except SyncError as err:
-            log(f"ERROR [{key}]: {err}")
-            record_failure(key, pot, str(err), immediate=err.immediate_alert)
-            return False, "error"
-
-    ok, _ = with_pot_lock(pot, _run)
-    return ok
-
-
-def check_root_access() -> bool:
-    try:
-        os.listdir(ROOT_DIR)
-    except PermissionError as err:
-        msg = (
-            f"accès refusé à {ROOT_DIR} (permission macOS TCC manquante pour python3): {err}"
-        )
-        log(f"ERROR [root:access]: {msg}")
-        record_failure("root:access", "mac-studio", msg, immediate=True)
-        return False
-    except OSError as err:
-        msg = f"dossier {ROOT_DIR} indisponible: {err}"
-        log(f"ERROR [root:access]: {msg}")
-        record_failure("root:access", "mac-studio", msg, immediate=True)
-        return False
-    record_success("root:access", "mac-studio")
-    return True
-
-
-def sync_all_once(pots: Iterable[str], *, directions: Tuple[str, ...] = ("inbox", "outbox")) -> bool:
-    if not check_root_access():
-        return False
-    all_ok = True
-    for pot in pots:
-        for direction in directions:
-            if not run_pot_direction(pot, direction):
-                all_ok = False
-    return all_ok
-
-
-def inbox_fingerprint(pot: str) -> Optional[Tuple[Tuple[str, ...], Tuple[Tuple[str, int, int], ...]]]:
-    inbox_dir = ROOT_DIR / pot / "inbox"
-    try:
-        ready, files_map, dirs_list = inspect_local_inbox(inbox_dir, pot)
-    except SyncError:
-        return None
-    if not ready:
-        return None
-    return (
-        tuple(sorted(dirs_list)),
-        tuple((k, v[0], v[1]) for k, v in sorted(files_map.items())),
-    )
-
-
-def watch_loop(pots: Tuple[str, ...]) -> int:
-    ensure_private_dir(CACHE_DIR)
-    watch_lock = open(CACHE_DIR / "watch.lock", "w", encoding="utf-8")
-    try:
-        fcntl.flock(watch_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        log("another pots-sync watch instance is already running; exiting")
-        return 0
-
-    def _handle_stop(signum: int, _frame) -> None:
-        global _STOP_REQUESTED
-        _STOP_REQUESTED = True
-        log(f"received signal {signum}, shutting down")
-
-    signal.signal(signal.SIGTERM, _handle_stop)
-    signal.signal(signal.SIGINT, _handle_stop)
-
-    log(
-        f"starting pots-sync watch for {', '.join(pots)} "
-        f"(inbox={int(INBOX_SCAN_INTERVAL_SECONDS)}s, outbox={int(OUTBOX_POLL_INTERVAL_SECONDS)}s)"
-    )
-    sync_all_once(pots)
-    synced_fingerprints: Dict[str, Optional[Tuple]] = {pot: inbox_fingerprint(pot) for pot in pots}
-    pending_fingerprints: Dict[str, Optional[Tuple]] = {}
-    last_outbox_poll = time.monotonic()
-
-    try:
-        while not _STOP_REQUESTED:
-            time.sleep(INBOX_SCAN_INTERVAL_SECONDS)
-            if _STOP_REQUESTED:
-                break
-
-            now = time.monotonic()
-            do_outbox = now - last_outbox_poll >= OUTBOX_POLL_INTERVAL_SECONDS
-
-            if not check_root_access():
-                if do_outbox:
-                    last_outbox_poll = now
-                continue
-
-            for pot in pots:
-                if _STOP_REQUESTED:
-                    break
-                fp = inbox_fingerprint(pot)
-                if fp is None:
-                    pending_fingerprints.pop(pot, None)
-                    if do_outbox:
-                        run_pot_direction(pot, "inbox")
-                elif fp != synced_fingerprints.get(pot):
-                    # Wait one quiet scan tick so a multi-file Finder drop settles before pushing.
-                    if pending_fingerprints.get(pot) == fp:
-                        pending_fingerprints.pop(pot, None)
-                        if run_pot_direction(pot, "inbox"):
-                            synced_fingerprints[pot] = fp
-                    else:
-                        pending_fingerprints[pot] = fp
-                else:
-                    pending_fingerprints.pop(pot, None)
-
-                if do_outbox:
-                    run_pot_direction(pot, "outbox")
-
-            if do_outbox:
-                last_outbox_poll = now
-    finally:
-        watch_lock.close()
-
+STOP_REQUESTED=0
+LAST_ERROR=""
+LAST_ERROR_IMMEDIATE=0
+
+log() {
+  printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"
+}
+
+ensure_private_dir() {
+  mkdir -p "$1"
+  chmod 700 "$1"
+}
+
+send_alert() {
+  local severity="$1" subject="$2" body="$3"
+  if [[ ! -x "$ALERT_SCRIPT" ]]; then
+    log "alert script missing ($ALERT_SCRIPT); skipping: $subject"
     return 0
+  fi
+  if ! printf '%s\n' "$body" | "$ALERT_SCRIPT" --severity "$severity" --source pots-sync "$subject" >/dev/null 2>&1; then
+    log "alert send failed for: $subject"
+  fi
+}
 
+record_failure() {
+  local key="$1" pot="$2" message="$3" immediate="$4"
+  ensure_private_dir "$ALERT_DIR"
+  local safe_key="${key//[^a-zA-Z0-9._-]/_}"
+  local count_file="$ALERT_DIR/$safe_key.count"
+  local alerted_file="$ALERT_DIR/$safe_key.alerted"
 
-def parse_args(argv: List[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Sync ~/Documents/Pots/{inbox,outbox} with domain Pots.")
-    sub = parser.add_subparsers(dest="command", required=True)
+  local count=0
+  if [[ -f "$count_file" ]]; then
+    count=$(cat "$count_file" 2>/dev/null || echo 0)
+  fi
+  count=$((count + 1))
+  printf '%s\n' "$count" > "$count_file"
 
-    once = sub.add_parser("once", help="Run one sync pass and exit.")
-    once.add_argument("pots", nargs="*", choices=POTS, help="Optional subset of Pots to sync.")
-    once.add_argument(
-        "--direction",
-        choices=("both", "inbox", "outbox"),
-        default="both",
-        help="Sync inbox, outbox, or both (default: both).",
-    )
+  local prev_msg=""
+  local alerted=0
+  if [[ -f "$alerted_file" ]]; then
+    alerted=1
+    prev_msg=$(cat "$alerted_file" 2>/dev/null || true)
+  fi
 
-    sub.add_parser("watch", help="Watch ~/Documents/Pots/*/inbox and poll outbox periodically.")
-    return parser.parse_args(argv)
+  local should_alert=0
+  if [[ "$immediate" -eq 1 ]]; then
+    if [[ "$alerted" -eq 0 || "$prev_msg" != "$message" ]]; then
+      should_alert=1
+    fi
+  elif [[ "$alerted" -eq 0 && "$count" -ge "$TRANSIENT_ALERT_THRESHOLD" ]]; then
+    should_alert=1
+  fi
 
+  if [[ "$should_alert" -eq 1 ]]; then
+    local severity="warning"
+    [[ "$immediate" -eq 1 ]] && severity="error"
+    local body
+    body=$(printf -- '- [ÉCHEC] %s: %s\n- Échecs consécutifs : %s\nConsulte les logs : ~/Library/Logs/pots-sync.log\nPour tester manuellement : ~/.local/bin/pots-sync once %s\n' \
+      "$pot" "$message" "$count" "$pot")
+    send_alert "$severity" "pots-sync: $pot ($key)" "$body"
+    printf '%s\n' "$message" > "$alerted_file"
+  fi
+}
 
-def main(argv: List[str]) -> int:
-    if not Path(RSYNC_BIN).exists():
-        log(f"ERROR: missing {RSYNC_BIN} (install via `brew install rsync`)")
-        return 1
+record_success() {
+  local key="$1" pot="$2"
+  local safe_key="${key//[^a-zA-Z0-9._-]/_}"
+  local count_file="$ALERT_DIR/$safe_key.count"
+  local alerted_file="$ALERT_DIR/$safe_key.alerted"
 
-    args = parse_args(argv)
-    if args.command == "once":
-        selected = tuple(args.pots) if args.pots else POTS
-        directions = ("inbox", "outbox") if args.direction == "both" else (args.direction,)
-        return 0 if sync_all_once(selected, directions=directions) else 1
-    if args.command == "watch":
-        return watch_loop(POTS)
+  rm -f "$count_file"
+  if [[ -f "$alerted_file" ]]; then
+    rm -f "$alerted_file"
+    local body
+    body=$(printf -- '- [RÉTABLI] %s: la synchronisation %s fonctionne à nouveau.\nConsulte les logs : ~/Library/Logs/pots-sync.log\n' \
+      "$pot" "$key")
+    send_alert "success" "pots-sync: $pot rétabli ($key)" "$body"
+  fi
+}
+
+fail_sync() {
+  LAST_ERROR="$1"
+  LAST_ERROR_IMMEDIATE="${2:-0}"
+  return 1
+}
+
+check_root_access() {
+  if ! ls -A "$ROOT_DIR" >/dev/null 2>&1; then
+    local msg="accès refusé ou dossier indisponible : $ROOT_DIR (vérifier les permissions macOS)"
+    log "ERROR [root:access]: $msg"
+    record_failure "root:access" "mac-studio" "$msg" 1
     return 1
+  fi
+  record_success "root:access" "mac-studio"
+  return 0
+}
 
+# Check for iCloud placeholders (.icloud or SF_DATALESS flag) and trigger download if any exist.
+# Returns: 0 = ready, 2 = waiting on iCloud, 1 = error.
+check_icloud_ready() {
+  local dir="$1" pot="$2"
+  local pending=()
 
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+  while IFS= read -r -d '' entry; do
+    local base
+    base=$(basename "$entry")
+    case "$base" in
+      .DS_Store|._*|.localized|.Spotlight-V100|.Trashes|.fseventsd) continue ;;
+    esac
+    if [[ "$base" == *.icloud ]]; then
+      pending+=("$entry")
+      continue
+    fi
+    local flags
+    flags=$(stat -f '%Sf' "$entry" 2>/dev/null || true)
+    if [[ "$flags" == *dataless* ]]; then
+      pending+=("$entry")
+    fi
+  done < <(find "$dir" -mindepth 1 -print0 2>/dev/null)
+
+  if [[ "${#pending[@]}" -gt 0 ]]; then
+    log "$pot/inbox: waiting for ${#pending[@]} iCloud item(s) to finish downloading"
+    if [[ -x "$BRCTL_BIN" ]]; then
+      local p count=0
+      for p in "${pending[@]}"; do
+        "$BRCTL_BIN" download "$p" >/dev/null 2>&1 || true
+        count=$((count + 1))
+        [[ "$count" -ge 20 ]] && break
+      done
+    fi
+    return 2
+  fi
+  return 0
+}
+
+sync_inbox() {
+  local pot="$1"
+  local local_inbox="$ROOT_DIR/$pot/inbox"
+
+  if [[ -L "$local_inbox" || ! -d "$local_inbox" ]]; then
+    fail_sync "$local_inbox doit être un dossier réel (pas un lien symbolique)" 1
+    return 1
+  fi
+  if ! ls -A "$local_inbox" >/dev/null 2>&1; then
+    fail_sync "accès refusé à $local_inbox (permission macOS TCC manquante)" 1
+    return 1
+  fi
+
+  local rc=0
+  check_icloud_ready "$local_inbox" "$pot" || rc=$?
+  if [[ "$rc" -eq 2 ]]; then
+    return 2
+  elif [[ "$rc" -ne 0 ]]; then
+    fail_sync "erreur lors de la vérification iCloud sur $local_inbox" 0
+    return 1
+  fi
+
+  local file_count size_kb
+  file_count=$(find "$local_inbox" -type f \
+    ! -name '.DS_Store' ! -name '._*' ! -name '*.icloud' ! -name '.localized' \
+    | wc -l | tr -d ' ')
+  if [[ "$file_count" -gt "$MAX_INBOX_FILES" ]]; then
+    fail_sync "quota inbox dépassé ($file_count fichiers > $MAX_INBOX_FILES)" 1
+    return 1
+  fi
+
+  size_kb=$(du -sk "$local_inbox" | awk '{print $1}')
+  if [[ "$size_kb" -gt "$MAX_INBOX_KB" ]]; then
+    fail_sync "quota inbox dépassé (${size_kb} KiB > ${MAX_INBOX_KB} KiB)" 1
+    return 1
+  fi
+
+  ensure_private_dir "$TMP_DIR"
+  local out err_file
+  err_file=$(mktemp "$TMP_DIR/err.XXXXXX")
+  rc=0
+  out=$("$RSYNC_BIN" \
+    -rt --omit-dir-times --delete --mkpath \
+    --no-links --no-devices --no-specials --no-hard-links \
+    --no-perms --no-owner --no-group --no-xattrs --no-acls \
+    --chmod=Du=rwx,Dg=,Do=,Fu=rw,Fg=,Fo= \
+    --itemize-changes \
+    --timeout="$RSYNC_IO_TIMEOUT" \
+    --rsync-path=/usr/bin/rsync \
+    -e "$SSH_RSH" \
+    "${RSYNC_EXCLUDES[@]}" \
+    "$local_inbox/" "$pot:/home/pot/inbox/" 2>"$err_file") || rc=$?
+
+  local err_text
+  err_text=$(tail -n 3 "$err_file" | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+  rm -f "$err_file"
+
+  if [[ "$rc" -ne 0 && "$rc" -ne 24 ]]; then
+    fail_sync "rsync échoué sur $pot/inbox (rc=$rc): $err_text" 0
+    return 1
+  fi
+
+  if [[ -n "$out" ]]; then
+    local changed
+    changed=$(printf '%s\n' "$out" | wc -l | tr -d ' ')
+    log "$pot/inbox -> synced $changed change(s)"
+  fi
+  return 0
+}
+
+sync_outbox() {
+  local pot="$1"
+  local local_outbox="$ROOT_DIR/$pot/outbox"
+  local stage_dir="$CACHE_DIR/$pot/outbox-stage"
+
+  if [[ -L "$local_outbox" ]]; then
+    fail_sync "$local_outbox ne doit pas être un lien symbolique" 1
+    return 1
+  fi
+  mkdir -p "$local_outbox" 2>/dev/null || {
+    fail_sync "accès refusé à $local_outbox (permission macOS TCC manquante)" 1
+    return 1
+  }
+
+  ensure_private_dir "$stage_dir"
+  ensure_private_dir "$TMP_DIR"
+
+  # 1. Pull untrusted Pot outbox into isolated 0700 staging directory outside iCloud.
+  local err_file rc=0
+  err_file=$(mktemp "$TMP_DIR/err.XXXXXX")
+  "$RSYNC_BIN" \
+    -rt --omit-dir-times --delete \
+    --no-links --no-devices --no-specials --no-hard-links \
+    --no-perms --no-owner --no-group --no-xattrs --no-acls \
+    --chmod=Du=rwx,Dg=,Do=,Fu=rw,Fg=,Fo= \
+    --max-size="$MAX_SINGLE_OUTBOX_FILE" \
+    --timeout="$RSYNC_IO_TIMEOUT" \
+    --rsync-path=/usr/bin/rsync \
+    -e "$SSH_RSH" \
+    "${RSYNC_EXCLUDES[@]}" \
+    "$pot:/home/pot/outbox/" "$stage_dir/" >/dev/null 2>"$err_file" || rc=$?
+
+  local err_text
+  err_text=$(tail -n 3 "$err_file" | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+  rm -f "$err_file"
+
+  if [[ "$rc" -ne 0 && "$rc" -ne 24 ]]; then
+    fail_sync "rsync pull échoué sur $pot/outbox (rc=$rc): $err_text" 0
+    return 1
+  fi
+
+  # 2. Validate staging independently on the Mac before touching iCloud Drive.
+  local bad_entry
+  bad_entry=$(find "$stage_dir" -mindepth 1 \( ! -type d ! -type f \) -print -quit)
+  if [[ -n "$bad_entry" ]]; then
+    fail_sync "fichier spécial ou lien symbolique refusé dans outbox: $bad_entry" 1
+    return 1
+  fi
+
+  local file_count size_kb
+  file_count=$(find "$stage_dir" -type f | wc -l | tr -d ' ')
+  if [[ "$file_count" -gt "$MAX_OUTBOX_FILES" ]]; then
+    fail_sync "quota outbox dépassé ($file_count fichiers > $MAX_OUTBOX_FILES)" 1
+    return 1
+  fi
+
+  size_kb=$(du -sk "$stage_dir" | awk '{print $1}')
+  if [[ "$size_kb" -gt "$MAX_OUTBOX_KB" ]]; then
+    fail_sync "quota outbox dépassé (${size_kb} KiB > ${MAX_OUTBOX_KB} KiB)" 1
+    return 1
+  fi
+
+  # Strip execute/setuid/group/other bits unconditionally.
+  find "$stage_dir" -type d -exec chmod 700 {} +
+  find "$stage_dir" -type f -exec chmod 600 {} +
+
+  # 3. Publish validated staging into iCloud Drive (using temp-dir outside iCloud).
+  local out
+  err_file=$(mktemp "$TMP_DIR/err.XXXXXX")
+  rc=0
+  out=$("$RSYNC_BIN" \
+    -rt --omit-dir-times --delete \
+    --no-links --no-devices --no-specials --no-hard-links \
+    --no-perms --no-xattrs --no-acls \
+    --chmod=Du=rwx,Dg=,Do=,Fu=rw,Fg=,Fo= \
+    --itemize-changes \
+    --temp-dir="$TMP_DIR" \
+    "${RSYNC_EXCLUDES[@]}" \
+    "$stage_dir/" "$local_outbox/" 2>"$err_file") || rc=$?
+
+  err_text=$(tail -n 3 "$err_file" | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+  rm -f "$err_file"
+
+  if [[ "$rc" -ne 0 && "$rc" -ne 24 ]]; then
+    fail_sync "rsync publish échoué sur $pot/outbox (rc=$rc): $err_text" 1
+    return 1
+  fi
+
+  if [[ -n "$out" ]]; then
+    local changed
+    changed=$(printf '%s\n' "$out" | wc -l | tr -d ' ')
+    log "$pot/outbox <- synced $changed change(s)"
+  fi
+  return 0
+}
+
+run_pot_direction() {
+  local pot="$1" direction="$2"
+  local key="$pot:$direction"
+  local lock_dir="$CACHE_DIR/$pot.lock.d"
+
+  ensure_private_dir "$CACHE_DIR"
+  # Acquire per-pot lock (bounded wait so concurrent manual + watch calls serialize cleanly).
+  local waited=0
+  while ! mkdir "$lock_dir" 2>/dev/null; do
+    sleep 0.2
+    waited=$((waited + 1))
+    if [[ "$waited" -ge 150 ]]; then
+      log "WARN [$key]: could not acquire lock after 30s, skipping"
+      return 1
+    fi
+  done
+
+  LAST_ERROR=""
+  LAST_ERROR_IMMEDIATE=0
+  local rc=0
+  if [[ "$direction" == "inbox" ]]; then
+    sync_inbox "$pot" || rc=$?
+  else
+    sync_outbox "$pot" || rc=$?
+  fi
+  rmdir "$lock_dir" 2>/dev/null || true
+
+  if [[ "$rc" -eq 0 ]]; then
+    record_success "$key" "$pot"
+    return 0
+  elif [[ "$rc" -eq 2 ]]; then
+    # Waiting on iCloud download: not an error.
+    return 0
+  else
+    log "ERROR [$key]: $LAST_ERROR"
+    record_failure "$key" "$pot" "$LAST_ERROR" "$LAST_ERROR_IMMEDIATE"
+    return 1
+  fi
+}
+
+inbox_fingerprint() {
+  local pot="$1"
+  local dir="$ROOT_DIR/$pot/inbox"
+  [[ -d "$dir" ]] || return 1
+  find "$dir" -mindepth 1 \
+    ! -name '.DS_Store' ! -name '._*' ! -name '.localized' ! -name '.Spotlight-V100' ! -name '.Trashes' \
+    -exec stat -f '%HT|%z|%m|%Sf|%N' {} + 2>/dev/null | LC_ALL=C sort | shasum -a 256 | awk '{print $1}'
+}
+
+sync_once() {
+  local direction="both"
+  local selected=()
+
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --direction)
+        shift
+        [[ "$#" -gt 0 ]] || { echo "missing value for --direction" >&2; return 2; }
+        direction="$1"
+        ;;
+      perso|nextnode|accor)
+        selected+=("$1")
+        ;;
+      *)
+        echo "unknown argument: $1" >&2
+        return 2
+        ;;
+    esac
+    shift
+  done
+
+  [[ "${#selected[@]}" -eq 0 ]] && selected=("${POTS[@]}")
+
+  check_root_access || return 1
+
+  local ok=0 pot
+  for pot in "${selected[@]}"; do
+    if [[ "$direction" == "both" || "$direction" == "inbox" ]]; then
+      run_pot_direction "$pot" inbox || ok=1
+    fi
+    if [[ "$direction" == "both" || "$direction" == "outbox" ]]; then
+      run_pot_direction "$pot" outbox || ok=1
+    fi
+  done
+  return "$ok"
+}
+
+watch_loop() {
+  ensure_private_dir "$CACHE_DIR"
+  local lock_dir="$CACHE_DIR/watch.lock.d"
+  local pid_file="$lock_dir/pid"
+
+  if ! mkdir "$lock_dir" 2>/dev/null; then
+    if [[ -f "$pid_file" ]]; then
+      local existing_pid
+      existing_pid=$(cat "$pid_file" 2>/dev/null || true)
+      if [[ -n "$existing_pid" ]] && kill -0 "$existing_pid" 2>/dev/null; then
+        log "another pots-sync watch is already running (pid=$existing_pid); exiting"
+        return 0
+      fi
+    fi
+    rm -rf "$lock_dir"
+    mkdir "$lock_dir"
+  fi
+  printf '%s\n' "$$" > "$pid_file"
+
+  cleanup_watch() {
+    rm -rf "$lock_dir"
+  }
+  handle_stop() {
+    STOP_REQUESTED=1
+    log "received stop signal, shutting down"
+  }
+  trap cleanup_watch EXIT
+  trap handle_stop TERM INT
+
+  log "starting pots-sync watch for ${POTS[*]} (inbox=${INBOX_SCAN_SECONDS}s, outbox=${OUTBOX_POLL_SECONDS}s)"
+  sync_once || true
+
+  # Indexed parallel arrays (macOS /bin/bash is 3.2, no associative arrays).
+  local synced_fp=() pending_fp=() i
+  for i in "${!POTS[@]}"; do
+    synced_fp[i]=$(inbox_fingerprint "${POTS[$i]}" || true)
+    pending_fp[i]=""
+  done
+
+  local last_outbox
+  last_outbox=$(date +%s)
+
+  while [[ "$STOP_REQUESTED" -eq 0 ]]; do
+    sleep "$INBOX_SCAN_SECONDS"
+    [[ "$STOP_REQUESTED" -eq 0 ]] || break
+
+    local now do_outbox=0
+    now=$(date +%s)
+    if [[ $((now - last_outbox)) -ge "$OUTBOX_POLL_SECONDS" ]]; then
+      do_outbox=1
+    fi
+
+    if ! check_root_access; then
+      [[ "$do_outbox" -eq 1 ]] && last_outbox="$now"
+      continue
+    fi
+
+    for i in "${!POTS[@]}"; do
+      [[ "$STOP_REQUESTED" -eq 0 ]] || break
+      local pot="${POTS[$i]}"
+      local fp
+      fp=$(inbox_fingerprint "$pot" || true)
+
+      if [[ "$fp" != "${synced_fp[$i]}" ]]; then
+        # Wait one quiet scan tick so a multi-file Finder drop settles before pushing.
+        if [[ "${pending_fp[$i]}" == "$fp" ]]; then
+          pending_fp[i]=""
+          if run_pot_direction "$pot" inbox; then
+            synced_fp[i]=$(inbox_fingerprint "$pot" || true)
+          fi
+        else
+          pending_fp[i]="$fp"
+        fi
+      else
+        pending_fp[i]=""
+      fi
+
+      if [[ "$do_outbox" -eq 1 ]]; then
+        run_pot_direction "$pot" outbox || true
+      fi
+    done
+
+    [[ "$do_outbox" -eq 1 ]] && last_outbox="$now"
+  done
+}
+
+main() {
+  if [[ ! -x "$RSYNC_BIN" ]]; then
+    log "ERROR: missing $RSYNC_BIN (install via 'brew install rsync')"
+    return 1
+  fi
+
+  local cmd="${1:-}"
+  shift || true
+  case "$cmd" in
+    once)  sync_once "$@" ;;
+    watch) watch_loop ;;
+    *)
+      echo "usage: pots-sync <once [--direction both|inbox|outbox] [pot...]|watch>" >&2
+      return 2
+      ;;
+  esac
+}
+
+main "$@"
