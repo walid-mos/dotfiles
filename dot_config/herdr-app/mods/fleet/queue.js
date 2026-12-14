@@ -2,21 +2,28 @@
 // view's list, the only list in the window.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { keys, run, setAgentOrder, window } from "herdr";
+import { keys, openOverlay, run, setAgentOrder, window } from "herdr";
 import { clock, holds, stamp } from "./model.js";
 import { currentId, dismiss, isShut, model, open, setView, shownSections, toggleFold } from "./store.js";
 import { along, hoursOf, laneMarks } from "./timeline.js";
 import { LABEL, MICRO, SMALL, TEXT, action, control, count, icon, meter, pill, row, shortcut, spinner, tint } from "./ui.js";
 
-/** The strip above the queue: macOS draws its window buttons on its left, and what the search leaves moves the window. */
+/**
+ * The strip above the queue: macOS draws its window buttons on its left, and what the search and the + leave moves the
+ * window. The + opens Herdr's own menu of what can be started: a terminal, an agent, a space, a worktree.
+ */
 export function top(t) {
   const mac = window()?.platform === "macos";
   const palette = keys().find(k => k.action === "app.palette" && k.section === "global")?.keys;
-  return h_flex().size_full().items_center().pl(mac && !window()?.fullscreen ? 80 : 8).pr(8)
-    .child(control(h_flex().id("jump").flex_1().min_w(0).h(26).pl(9).pr(5).gap(7).items_center().rounded(7).border(1).border_color(t.border).bg(t.surface)
-      .text_size(SMALL).text_color(t.dim).hover(s => s.border_color(t.input).text_color(t.muted)).on_click(() => run("app.palette")))
+  const box = id => h_flex().id(id).h(26).items_center().rounded(7).border(1).border_color(t.border).bg(t.surface).text_color(t.dim)
+    .hover(s => s.border_color(t.input).text_color(t.muted));
+  return h_flex().size_full().items_center().gap(6).pl(mac && !window()?.fullscreen ? 80 : 8).pr(8)
+    .child(control(box("jump").flex_1().min_w(0).pl(9).pr(5).gap(7).text_size(SMALL).on_click(() => run("app.palette")))
       .child(icon("search", 13)).child(div().flex_1().min_w(0).truncate().child("Search or run"))
-      .when(Boolean(palette), el => el.child(div().flex_none().h(16).px(4).rounded(4).bg(tint(t.foreground, 0.06)).text_size(MICRO).line_height("16px").child(shortcut(palette, mac)))));
+      .when(Boolean(palette), el => el.child(div().flex_none().h(16).px(4).rounded(4).bg(tint(t.foreground, 0.06)).text_size(MICRO).line_height("16px").child(shortcut(palette, mac)))))
+    .child(control(box("new").w(26).flex_none().justify_center().tooltip("New terminal, agent, space or worktree")
+      .on_click(() => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
+      .child(icon("plus", 14)));
 }
 
 // The switch: each view with what needs the person there (a count, or a warning when a Pot cannot work) and what runs.
