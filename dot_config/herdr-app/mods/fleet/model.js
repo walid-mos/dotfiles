@@ -218,9 +218,11 @@ export function build(input) {
       t: p.name || program, sub: away(machine, project(p.cwd)), meta: "", tip: ["Terminal", program, machine, places.get(p.tab), p.cwd].filter(Boolean).join(" · "),
       pick: { type: "pane", pane: p.pane, terminal: p.terminal } }, helpers(p.terminal));
   }
+  // An attached pool session already has a row for its pane. Other terminals on that worker still have their own rows.
+  const attached = new Set(panes.map(p => terminalOf.get(p.terminal)?.labels?.["vmfactory.attach"]).filter(Boolean));
   const workers = new Map();
   for (const k of terminals) {
-    if (k.state !== "live" || listed.has(k.address) || paneOf.has(k.address) || nested.has(k.address)) continue;
+    if (k.state !== "live" || listed.has(k.address) || paneOf.has(k.address) || nested.has(k.address) || attached.has(k.address)) continue;
     const machine = machineOf(k.address, self);
     if (isPot.has(machine)) { if (!workers.has(machine)) workers.set(machine, []); workers.get(machine).push(k); continue; }
     if (k.parent && paneOf.has(k.parent)) continue;
