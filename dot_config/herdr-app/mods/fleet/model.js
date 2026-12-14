@@ -389,10 +389,13 @@ export function build(input) {
   };
 
   // The agents view: what finished unseen, what needs the person, what works, then the rest by machine and folder.
+  // A tab's terminals stay together, under the folder of the first of them; one that works elsewhere says where.
   const folders = new Map();
+  const homes = new Map();
   for (const entry of lists.idle) {
     const [row] = entry;
-    const key = `f:${row.machine}/${row.project ?? ""}`;
+    const key = (row.tab && homes.get(row.tab)) ?? `f:${row.machine}/${row.project ?? ""}`;
+    if (row.tab && !homes.has(row.tab)) homes.set(row.tab, key);
     if (!folders.has(key)) folders.set(key, { key, machine: row.machine, project: row.project, branch: null, entries: [] });
     const f = folders.get(key);
     f.branch ??= row.branch;
@@ -401,7 +404,7 @@ export function build(input) {
   const rest = [...folders.values()].flatMap(f => [
     { id: f.key, kind: "folder", fold: f.key, shut: false, icon: "folder", machine: f.machine, s: "none", t: f.project ?? "no folder",
       sub: away(f.machine, f.branch), meta: "", tip: [plural(f.entries.length, "agent"), f.machine, f.project, f.branch].filter(Boolean).join(" · "), pick: null },
-    ...byTab(f.entries).flat().map(row => ({ ...row, in: row.in ?? f.key, sub: row.kind === "worker" ? row.sub : "" })),
+    ...byTab(f.entries).flat().map(row => ({ ...row, in: row.in ?? f.key, sub: row.kind === "worker" ? row.sub : row.project && row.project !== f.project ? row.project : "" })),
   ]);
   const offline = machines.filter(name => !isPot.has(name) && !reachable(name))
     .map(name => ({ id: `m:${name}`, machine: name, s: "off", kind: "machine", t: name, sub: "", meta: links[name]?.since_ms ? `since ${stamp(links[name].since_ms, now)}` : "",
