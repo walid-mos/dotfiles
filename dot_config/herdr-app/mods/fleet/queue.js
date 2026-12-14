@@ -4,7 +4,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { keys, openOverlay, run, setAgentOrder, window } from "herdr";
 import { clock, holds, stamp } from "./model.js";
-import { currentId, dismiss, isShut, model, open, setView, shownSections, tabStyle, toggleFold } from "./store.js";
+import { currentId, dismiss, isShut, model, open, setView, shownSections, toggleFold } from "./store.js";
 import { along, hoursOf, laneMarks } from "./timeline.js";
 import { LABEL, MICRO, SMALL, TEXT, action, control, count, icon, meter, pill, row, shortcut, spinner, tint } from "./ui.js";
 
@@ -46,14 +46,12 @@ function views(t, m) {
 
 const STATE = { working: "working", blocked: "blocked", error: "blocked" };
 
-// The rows of the agents that share a tab, as the style on trial draws them: joined by a line ("line"), in a card
-// ("card"), or joined by a line in the tab's own colour, which marks its agents in the other sections too ("color").
-const groupKey = (style, r) => style === "line" || style === "card" ? r.group ?? null : style === "color" && r.hue >= 0 ? r.hue : null;
-function together(t, style, hue, rows) {
-  if (style === "card") return v_flex().flex_none().my(2).rounded(9).border(1).border_color(tint(t.foreground, 0.08)).bg(tint(t.foreground, 0.035)).children(rows);
-  const hues = [t.ansi4, t.ansi5, t.ansi6, t.ansi2];
-  const color = style === "color" ? hues[hue % hues.length] : tint(t.muted, 0.45);
-  return v_flex().flex_none().relative().children(rows).child(div().absolute().left(3).top(8).bottom(8).w(2).rounded_full().bg(color));
+// The rows of the agents that share a tab: a card, faintly tinted in the tab's own colour, the same in every section.
+// The theme's red, yellow and sixth colour are left out: in some themes they are those of needs you and working.
+function together(t, hue, rows) {
+  const hues = [t.ansi4, t.ansi5, t.ansi2];
+  const color = hues[hue % hues.length];
+  return v_flex().flex_none().my(2).rounded(9).border(1).border_color(tint(color, 0.2)).bg(tint(color, 0.06)).children(rows);
 }
 
 // A Pot's card: who it is and how it is, how full its context is, its next routine, whether its gateway runs, and its
@@ -98,7 +96,6 @@ export class Queue {
     const m = model();
     setAgentOrder(m.order);
     const current = currentId();
-    const style = tabStyle();
     const out = [];
     if (m.data.error) out.push(div().flex_none().px(8).py(6).text_size(SMALL).text_color(t.blocked).child(`The machines could not be asked: ${m.data.error}`));
     if (m.card) out.push(card(t, m, m.card, holds(m.card, current)));
@@ -129,10 +126,10 @@ export class Queue {
       });
       const rows = [];
       for (let i = 0; i < s.rows.length;) {
-        const key = groupKey(style, s.rows[i]);
+        const hue = s.rows[i].hue ?? -1;
         let j = i + 1;
-        while (key !== null && j < s.rows.length && groupKey(style, s.rows[j]) === key) j++;
-        rows.push(key === null ? drawn[i] : together(t, style, s.rows[i].hue, drawn.slice(i, j)));
+        while (hue >= 0 && j < s.rows.length && s.rows[j].hue === hue) j++;
+        rows.push(hue < 0 ? drawn[i] : together(t, hue, drawn.slice(i, j)));
         i = j;
       }
       if (tray) out.push(v_flex().flex_none().mt(gap).p(3).rounded(10).border(1).border_color(tint(t.blocked, 0.3)).bg(tint(t.blocked, 0.07))

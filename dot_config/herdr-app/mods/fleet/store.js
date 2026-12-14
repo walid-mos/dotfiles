@@ -179,11 +179,6 @@ export function cycleView(by) {
   setView(m.tabs[(at + by + m.tabs.length) % m.tabs.length].key);
 }
 
-/** The styles on trial for the agents that share a tab, in the order the bar's button goes through them. */
-const TAB_STYLES = ["line", "card", "color", "off"];
-export const tabStyle = () => shared("fleet.tabStyle") ?? TAB_STYLES[0];
-export const nextTabStyle = () => setShared("fleet.tabStyle", TAB_STYLES[(TAB_STYLES.indexOf(tabStyle()) + 1) % TAB_STYLES.length]);
-
 /** Whether a section or a folder is folded: as the person left it, else as it starts. */
 export const isShut = (key, start) => (shared("fleet.folds") ?? {})[key] ?? start;
 export const toggleFold = (key, start) => setShared("fleet.folds", { ...(shared("fleet.folds") ?? {}), [key]: !isShut(key, start) });

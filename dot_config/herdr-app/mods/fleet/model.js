@@ -98,7 +98,7 @@ const section = (key, label, tone, rows, extra = {}) => ({ key, label, tone, row
  * quiet, indent, kind ("pot" | "child" | "agent" | "terminal" | "worker" | "error" | "machine" | "routine" | "folder"),
  * program (what draws its icon), chip (a child's id), count (a figure after the title), pick (what a click opens),
  * ids (the other ids it stands for), fold (a folder's key), shut (whether that folder starts folded), icon (a
- * folder's), in (the key of the folder it is in), tab (the Herdr tab its pane is in), group and hue (see byTab) }.
+ * folder's), in (the key of the folder it is in), tab (the Herdr tab its pane is in), hue (see byTab) }.
  *
  * A section: { key, label, tone (a theme colour, or null), note (said after the label in place of its count while the
  * section is folded), rows,
@@ -373,9 +373,8 @@ export function build(input) {
       tip: [role, card.why, bad.length ? plural(bad.length, "failed wake") : null, working.length ? `${plural(working.length, "child")} working` : null].filter(Boolean).join(" · ") });
   }
 
-  // The agents of one tab sit next to each other, where the first of them is. Their rows carry the tab (`group`) when
-  // more than one of them is in the list, and its colour's index (`hue`, the same in every section; -1: none) when
-  // more than one is in the view.
+  // The agents of one tab sit next to each other, where the first of them is. When more than one is in the view, their
+  // rows carry the tab's colour (`hue`, its index, the same in every section; -1: none).
   const tabbed = [...lists.blocked, ...lists.working, ...lists.done, ...lists.idle].map(([row]) => row.tab).filter(Boolean);
   const hues = [...new Set(tabbed.filter((tab, i) => tabbed.indexOf(tab) !== i))];
   const byTab = list => {
@@ -385,7 +384,7 @@ export function build(input) {
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(entry);
     }
-    return [...groups.values()].flatMap(group => group.map(entry => entry.map(r => ({ ...r, group: group.length > 1 ? entry[0].tab : null, hue: hues.indexOf(entry[0].tab) }))));
+    return [...groups.values()].flatMap(group => group.map(entry => entry.map(r => ({ ...r, hue: hues.indexOf(entry[0].tab) }))));
   };
 
   // The agents view: what finished unseen, what needs the person, what works, then the rest by machine and folder.
