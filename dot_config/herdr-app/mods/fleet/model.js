@@ -168,10 +168,11 @@ export function build(input) {
   const order = [];
   // Rows of another computer say its name.
   const away = (machine, rest) => [machine === self ? null : machine, rest].filter(Boolean).join(" · ");
-  const file = (row, kids) => {
+  // `state` picks the section: an agent's is the most urgent of its own and its helpers', while each row draws its own.
+  const file = (row, kids, state = row.s) => {
     const entry = [row, ...kids];
     if (isPot.has(row.machine)) yours[row.machine].push(entry);
-    else lists[row.s in lists ? row.s : "idle"].push(entry);
+    else lists[state in lists ? state : "idle"].push(entry);
   };
 
   for (const a of agents) {
@@ -189,10 +190,10 @@ export function build(input) {
     const place = `${a.space_name} / ${a.tab_name}`;
     order.push(a.address);
     file({
-      id: `t:${a.address}`, machine, s: state, kind: "agent", program: a.program ?? null, address: a.address, project: folder, branch: pane?.branch ?? null,
+      id: `t:${a.address}`, machine, s: a.status, kind: "agent", program: a.program ?? null, address: a.address, project: folder, branch: pane?.branch ?? null,
       t: named ? live : app, sub: away(machine, folder), meta: a.since ? span(now - a.since) : "", since: a.since,
       tip: ["Agent", app, machine, place, pane?.cwd, pane?.branch].filter(Boolean).join(" · "), pick: { type: "pane", pane: a.pane, terminal: a.address },
-    }, kids);
+    }, kids, state);
   }
 
   // Terminals that report no status: the ones in a pane, then the ones nobody shows.
