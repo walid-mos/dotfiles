@@ -372,7 +372,7 @@ export function build(input) {
       tip: [role, card.why, bad.length ? plural(bad.length, "failed wake") : null, working.length ? `${plural(working.length, "child")} working` : null].filter(Boolean).join(" · ") });
   }
 
-  // The agents view: what needs the person, what works, what finished unseen, then the rest by machine and folder.
+  // The agents view: what finished unseen, what needs the person, what works, then the rest by machine and folder.
   const folders = new Map();
   for (const entry of lists.idle) {
     const [row] = entry;
@@ -394,9 +394,9 @@ export function build(input) {
   lists.working.sort((a, b) => (a[0].since ?? now) - (b[0].since ?? now));
   lists.done.sort((a, b) => (b[0].since ?? 0) - (a[0].since ?? 0));
   views.agents = { card: null, sections: [
+    section("done", "To look at", "done", lists.done.flat(), { fold: "agents/done" }),
     section("blocked", "Needs you", "blocked", lists.blocked.flat(), { fold: "agents/blocked" }),
     section("working", "Working", "working", lists.working.flat(), { fold: "agents/working" }),
-    section("done", "To look at", "done", lists.done.flat(), { fold: "agents/done" }),
     section("idle", "Open", null, rest, { fold: "agents/idle", count: lists.idle.length }),
     section("off", "Unreachable", null, offline, { fold: "agents/off" }),
   ] };
