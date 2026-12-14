@@ -98,7 +98,7 @@ const section = (key, label, tone, rows, extra = {}) => ({ key, label, tone, row
  * quiet, indent, kind ("pot" | "child" | "agent" | "terminal" | "worker" | "error" | "machine" | "routine" | "folder"),
  * program (what draws its icon), chip (a child's id), count (a figure after the title), pick (what a click opens),
  * ids (the other ids it stands for), fold (a folder's key), shut (whether that folder starts folded), icon (a
- * folder's), in (the key of the folder it is in) }.
+ * folder's), in (the key of the folder it is in), tab (the Herdr tab its pane is in), group and hue (see byTab) }.
  *
  * A section: { key, label, tone (a theme colour, or null), note (said after the label in place of its count while the
  * section is folded), rows,
@@ -190,7 +190,7 @@ export function build(input) {
     const place = `${a.space_name} / ${a.tab_name}`;
     order.push(a.address);
     file({
-      id: `t:${a.address}`, machine, s: a.status, kind: "agent", program: a.program ?? null, address: a.address, project: folder, branch: pane?.branch ?? null,
+      id: `t:${a.address}`, machine, s: a.status, kind: "agent", program: a.program ?? null, address: a.address, tab: a.tab, project: folder, branch: pane?.branch ?? null,
       t: named ? live : app, sub: away(machine, folder), meta: a.since ? span(now - a.since) : "", since: a.since,
       tip: ["Agent", app, machine, place, pane?.cwd, pane?.branch].filter(Boolean).join(" · "), pick: { type: "pane", pane: a.pane, terminal: a.address },
     }, kids, state);
@@ -201,7 +201,7 @@ export function build(input) {
     if (!p.terminal || listed.has(p.terminal)) continue;
     const machine = machineOf(p.terminal, self);
     const program = p.program?.name ?? "terminal";
-    file({ id: `t:${p.terminal}`, machine, s: "idle", kind: "terminal", program: p.program ?? null, address: p.terminal, project: project(p.cwd), branch: p.branch ?? null,
+    file({ id: `t:${p.terminal}`, machine, s: "idle", kind: "terminal", program: p.program ?? null, address: p.terminal, tab: p.tab, project: project(p.cwd), branch: p.branch ?? null,
       t: p.name || program, sub: away(machine, project(p.cwd)), meta: "", tip: ["Terminal", program, machine, places.get(p.tab), p.cwd].filter(Boolean).join(" · "),
       pick: { type: "pane", pane: p.pane, terminal: p.terminal } }, helpers(p.terminal));
   }
@@ -373,6 +373,21 @@ export function build(input) {
       tip: [role, card.why, bad.length ? plural(bad.length, "failed wake") : null, working.length ? `${plural(working.length, "child")} working` : null].filter(Boolean).join(" · ") });
   }
 
+  // The agents of one tab sit next to each other, where the first of them is. Their rows carry the tab (`group`) when
+  // more than one of them is in the list, and its colour's index (`hue`, the same in every section; -1: none) when
+  // more than one is in the view.
+  const tabbed = [...lists.blocked, ...lists.working, ...lists.done, ...lists.idle].map(([row]) => row.tab).filter(Boolean);
+  const hues = [...new Set(tabbed.filter((tab, i) => tabbed.indexOf(tab) !== i))];
+  const byTab = list => {
+    const groups = new Map();
+    for (const entry of list) {
+      const key = entry[0].tab ?? entry[0].id;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(entry);
+    }
+    return [...groups.values()].flatMap(group => group.map(entry => entry.map(r => ({ ...r, group: group.length > 1 ? entry[0].tab : null, hue: hues.indexOf(entry[0].tab) }))));
+  };
+
   // The agents view: what finished unseen, what needs the person, what works, then the rest by machine and folder.
   const folders = new Map();
   for (const entry of lists.idle) {
@@ -386,7 +401,7 @@ export function build(input) {
   const rest = [...folders.values()].flatMap(f => [
     { id: f.key, kind: "folder", fold: f.key, shut: false, icon: "folder", machine: f.machine, s: "none", t: f.project ?? "no folder",
       sub: away(f.machine, f.branch), meta: "", tip: [plural(f.entries.length, "agent"), f.machine, f.project, f.branch].filter(Boolean).join(" · "), pick: null },
-    ...f.entries.flat().map(row => ({ ...row, in: row.in ?? f.key, sub: row.kind === "worker" ? row.sub : "" })),
+    ...byTab(f.entries).flat().map(row => ({ ...row, in: row.in ?? f.key, sub: row.kind === "worker" ? row.sub : "" })),
   ]);
   const offline = machines.filter(name => !isPot.has(name) && !reachable(name))
     .map(name => ({ id: `m:${name}`, machine: name, s: "off", kind: "machine", t: name, sub: "", meta: links[name]?.since_ms ? `since ${stamp(links[name].since_ms, now)}` : "",
@@ -395,9 +410,9 @@ export function build(input) {
   lists.working.sort((a, b) => (a[0].since ?? now) - (b[0].since ?? now));
   lists.done.sort((a, b) => (b[0].since ?? 0) - (a[0].since ?? 0));
   views.agents = { card: null, sections: [
-    section("done", "To look at", "done", lists.done.flat(), { fold: "agents/done" }),
-    section("blocked", "Needs you", "blocked", lists.blocked.flat(), { fold: "agents/blocked" }),
-    section("working", "Working", "working", lists.working.flat(), { fold: "agents/working" }),
+    section("done", "To look at", "done", byTab(lists.done).flat(), { fold: "agents/done" }),
+    section("blocked", "Needs you", "blocked", byTab(lists.blocked).flat(), { fold: "agents/blocked" }),
+    section("working", "Working", "working", byTab(lists.working).flat(), { fold: "agents/working" }),
     section("idle", "Open", null, rest, { fold: "agents/idle", count: lists.idle.length }),
     section("off", "Unreachable", null, offline, { fold: "agents/off" }),
   ] };

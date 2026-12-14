@@ -5,7 +5,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { closeOverlay, exec, openOverlay, props } from "herdr";
 import * as metrics from "./metrics.js";
 import { clock, span } from "./model.js";
-import { model, setView, timelineShown, toggleTimeline } from "./store.js";
+import { model, nextTabStyle, setView, tabStyle, timelineShown, toggleTimeline } from "./store.js";
 import { LABEL, SMALL, TEXT, icon, meter } from "./ui.js";
 
 // The menu: the height of a line, and how often its load and memory are read again while it is open.
@@ -43,6 +43,9 @@ export function bar(t, refresh) {
     .child(hit(h_flex().id("machines").h(22).px(7).gap(6).flex_none().items_center()
       .tooltip("Each machine's load and memory, and each Pot's context").on_click(openMachines))
       .child(div().whitespace_nowrap().child("Machines")).child(icon("chevrons-up-down", 11)))
+    .child(hit(h_flex().id("tab-style").h(22).px(7).flex_none().items_center().whitespace_nowrap()
+      .tooltip("On trial: how the agents that share a tab are drawn. Click for the next style.").on_click(nextTabStyle))
+      .child(`Tabs: ${tabStyle()}`))
     .child(div().flex_1())
     .when(Boolean(m.next), el => el.child(h_flex().id("bar-next").h(22).px(7).gap(6).flex_none().items_center().whitespace_nowrap()
       .tooltip(`Next routine, in ${span(m.next.at - now)}: ${m.next.tip}`)

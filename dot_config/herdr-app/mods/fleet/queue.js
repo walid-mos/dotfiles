@@ -4,7 +4,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { keys, openOverlay, run, setAgentOrder, window } from "herdr";
 import { clock, holds, stamp } from "./model.js";
-import { currentId, dismiss, isShut, model, open, setView, shownSections, toggleFold } from "./store.js";
+import { currentId, dismiss, isShut, model, open, setView, shownSections, tabStyle, toggleFold } from "./store.js";
 import { along, hoursOf, laneMarks } from "./timeline.js";
 import { LABEL, MICRO, SMALL, TEXT, action, control, count, icon, meter, pill, row, shortcut, spinner, tint } from "./ui.js";
 
@@ -45,6 +45,16 @@ function views(t, m) {
 }
 
 const STATE = { working: "working", blocked: "blocked", error: "blocked" };
+
+// The rows of the agents that share a tab, as the style on trial draws them: joined by a line ("line"), in a card
+// ("card"), or joined by a line in the tab's own colour, which marks its agents in the other sections too ("color").
+const groupKey = (style, r) => style === "line" || style === "card" ? r.group ?? null : style === "color" && r.hue >= 0 ? r.hue : null;
+function together(t, style, hue, rows) {
+  if (style === "card") return v_flex().flex_none().my(2).rounded(9).border(1).border_color(tint(t.foreground, 0.08)).bg(tint(t.foreground, 0.035)).children(rows);
+  const hues = [t.ansi4, t.ansi5, t.ansi6, t.ansi2];
+  const color = style === "color" ? hues[hue % hues.length] : tint(t.muted, 0.45);
+  return v_flex().flex_none().relative().children(rows).child(div().absolute().left(3).top(8).bottom(8).w(2).rounded_full().bg(color));
+}
 
 // A Pot's card: who it is and how it is, how full its context is, its next routine, whether its gateway runs, and its
 // day, drawn as its lane of the timeline. A click opens the Pot.
@@ -88,6 +98,7 @@ export class Queue {
     const m = model();
     setAgentOrder(m.order);
     const current = currentId();
+    const style = tabStyle();
     const out = [];
     if (m.data.error) out.push(div().flex_none().px(8).py(6).text_size(SMALL).text_color(t.blocked).child(`The machines could not be asked: ${m.data.error}`));
     if (m.card) out.push(card(t, m, m.card, holds(m.card, current)));
@@ -107,7 +118,7 @@ export class Queue {
         .child(tray ? count(t, s.count, t.blocked) : div().flex_none().max_w(200).truncate().text_size(MICRO).text_color(t.dim).child(s.shut && s.note ? s.note : String(s.count)))
         .child(div().flex_1().min_w(12).h(1).when(!tray, el => el.bg(t.border)))
         .when(wakes.length > 0, el => el.child(action(t, `seen-${s.fold}`, "check-check", "Mark these failed wakes seen", () => dismiss(wakes))));
-      const rows = s.rows.map(r => {
+      const drawn = s.rows.map(r => {
         const folder = r.kind === "folder";
         return row(t, folder ? { ...r, shut: isShut(r.fold, r.shut) } : r, {
           current: holds(r, current),
@@ -116,6 +127,14 @@ export class Queue {
           peek: this.hovered === r.id,
         });
       });
+      const rows = [];
+      for (let i = 0; i < s.rows.length;) {
+        const key = groupKey(style, s.rows[i]);
+        let j = i + 1;
+        while (key !== null && j < s.rows.length && groupKey(style, s.rows[j]) === key) j++;
+        rows.push(key === null ? drawn[i] : together(t, style, s.rows[i].hue, drawn.slice(i, j)));
+        i = j;
+      }
       if (tray) out.push(v_flex().flex_none().mt(gap).p(3).rounded(10).border(1).border_color(tint(t.blocked, 0.3)).bg(tint(t.blocked, 0.07))
         .child(heading).children(rows));
       else out.push(heading.mt(gap), ...rows);
