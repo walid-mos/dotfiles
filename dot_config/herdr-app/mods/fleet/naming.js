@@ -2,7 +2,7 @@
 // conversation is cleared (/new, /clear), and checks at each turn's end whether the title still fits. Jev (System One,
 // a fraction of a second) judges first; Pi on Magpie's group/mini writes a title only when Jev is not sure the title
 // still fits. A title the Fleet set is recorded in the terminal's OWNED label: a pane or tab name that differs from it
-// was given by a person and is never touched.
+// was given by a person and is never touched. The JUDGED label preserves the last completed check across reloads.
 import { agents, exec, hc, home, panes, readTextFile, run, setShared, shared, spaces, terminals } from "herdr";
 import { machineOf, nativeAgentTitle } from "./model.js";
 import { data, visible } from "./store.js";
@@ -13,6 +13,8 @@ const LIMIT = 2;
 // A new task's first title waits this long into its turn, so the prompt is on screen.
 const SETTLE = 4000;
 const OWNED = "fleet.title";
+// The turn, status and title of the last judgement (see `stamp`).
+const JUDGED = "fleet.title.at";
 // The namer that runs: a reload starts a new one, and the one it replaces stops at its next tick.
 const CURRENT = "fleet.namer";
 const PLACEHOLDER = "Nouvelle session";
@@ -50,9 +52,13 @@ function candidates() {
     if (singlePane && tab?.named && tab.name !== owned) return [];
     const message = typeof terminal.report?.msg === "string" ? terminal.report.msg.trim() : "";
     // The core's status, not the window's: the window keeps "done" until a person looks, even after /new.
-    return [{ agent, status: terminal.status, title: pane.name, message, turn: terminal.turn ?? 0, renameTab: singlePane && Boolean(tab) }];
+    return [{ agent, status: terminal.status, title: pane.name, message, turn: terminal.turn ?? 0, renameTab: singlePane && Boolean(tab),
+      judged: terminal.labels?.[JUDGED] ?? null }];
   });
 }
+
+/** The core increments the turn counter when a run ends. Pi can reset to idle without advancing it. */
+const stamp = ({ turn, status }, title) => `${turn}|${status}|${title ?? ""}`;
 
 /** What the Fleet does for an agent now: "name" (it has no title and works on a task, or worked on one before
  *  the Fleet saw it), "check" (its turn ended under a title or PLACEHOLDER, which a turn too short to be named
@@ -66,7 +72,7 @@ function due({ agent, status, title, turn }) {
   return settled && turn > 0 ? "check" : null;
 }
 
-async function screen(address, message) {
+async function screen({ agent: { address, app }, message }) {
   const read = await hc(["read", "--json", "--lines", "48", address]);
   if (read.code !== 0) throw new Error(`hc read exited ${read.code}: ${read.stderr.trim()}`);
   const { text } = JSON.parse(read.stdout);
@@ -76,7 +82,9 @@ async function screen(address, message) {
   // commit, not the task: they are left out.
   const chrome = lines.findIndex((line, i) => i >= lines.length - 8 && /^[╭─━]{40}/u.test(line));
   if (chrome > 0) lines.length = chrome;
-  return `${message ? `Agent status: ${message.slice(0, 300)}\n` : ""}${lines.join("\n").slice(-4000)}`;
+  // Start at Pi's latest visible user message so startup help and earlier tasks do not compete with it.
+  const latestMessage = app === "pi" ? lines.findLastIndex(line => line.startsWith("› ")) : -1;
+  return `${message ? `Agent status: ${message.slice(0, 300)}\n` : ""}${lines.slice(Math.max(0, latestMessage)).join("\n").slice(-4000)}`;
 }
 
 let gateway = null;
@@ -132,7 +140,8 @@ async function suggest(text, current) {
 
 /** The title an agent should show now, or undefined to leave it. */
 async function decide(item, action) {
-  const text = await screen(item.agent.address, item.message);
+  if (action === "reset") return PLACEHOLDER;
+  const text = await screen(item);
   if (action === "name") return await suggest(text, null) ?? undefined;
   const { verdict, p } = await judge(item.title, text);
   if (verdict === CLEARED && p >= SURE[CLEARED]) return PLACEHOLDER;
@@ -141,8 +150,8 @@ async function decide(item, action) {
   return await suggest(text, verdict === CHANGED && p >= SURE[CHANGED] ? null : item.title) ?? undefined;
 }
 
-// Per terminal: { state: "running" } | { state: "done", key } (nothing to do until its turn or status changes)
-// | { state: "retry", key, at } (it failed; tried again at `at`).
+// Per terminal: { state: "running" } | { state: "done", key } (judged; it covers the moment before the window shows
+// the JUDGED label just written) | { state: "retry", key, at } (it failed; tried again at `at`).
 export class AgentNamer {
   constructor(cx) {
     this.attempts = new Map();
@@ -166,10 +175,14 @@ export class AgentNamer {
     const ready = waiting.flatMap(item => {
       const action = due(item);
       if (!action) return [];
-      const key = `${action}|${item.turn}|${item.status}|${item.title ?? ""}`;
+      const key = stamp(item, item.title);
       const attempt = this.attempts.get(item.agent.address);
-      if (attempt?.state === "running" || (attempt?.key === key && (attempt.state === "done" || attempt.at > Date.now()))) return [];
-      return [{ item, action, key }];
+      if (item.judged === key || attempt?.state === "running"
+        || (attempt?.key === key && (attempt.state === "done" || attempt.at > Date.now()))) return [];
+      // Pi resets its status on a session change, without completing a turn.
+      const reset = item.agent.app === "pi" && item.status === "idle"
+        && item.judged === stamp({ turn: item.turn, status: "done" }, item.title);
+      return [{ item, action: reset ? "reset" : action, key }];
     });
     for (const { item, action, key } of ready.slice(0, LIMIT - running)) {
       const { address } = item.agent;
@@ -179,14 +192,21 @@ export class AgentNamer {
           const title = await decide(item, action);
           // A person may have renamed or moved the pane while the title was being decided.
           const current = candidates().find(({ agent }) => agent.address === address && agent.pane === item.agent.pane && agent.app === item.agent.app);
-          if (title !== undefined && current && title !== current.title) {
-            const labelled = await hc(["label", address, `${OWNED}=${title}`]);
-            if (labelled.code !== 0) throw new Error(`hc label exited ${labelled.code}: ${labelled.stderr.trim()}`);
+          const sameTurn = current?.turn === item.turn && current.status === item.status;
+          const justCompleted = item.status === "working" && current?.turn === item.turn + 1 && current.status === "done";
+          if (shared(CURRENT) !== this.id || !current || current.title !== item.title || (!sameTurn && !justCompleted)) {
+            this.attempts.delete(address);
+            return;
+          }
+          const renamed = title !== undefined && title !== current.title;
+          const judged = stamp(item, renamed ? title : current.title);
+          const labelled = await hc(["label", address, `${JUDGED}=${judged}`, ...(renamed ? [`${OWNED}=${title}`] : [])]);
+          if (labelled.code !== 0) throw new Error(`hc label exited ${labelled.code}: ${labelled.stderr.trim()}`);
+          if (renamed) {
             run("pane.rename", { pane: current.agent.pane, name: title });
             if (current.renameTab) run("tab.rename", { id: current.agent.tab, name: title });
           }
-          const after = title ?? item.title ?? "";
-          this.attempts.set(address, { state: "done", key: action === "name" && title === undefined ? key : `check|${item.turn}|${item.status}|${after}` });
+          this.attempts.set(address, { state: "done", key: judged });
         } catch (error) {
           console.log(`fleet: automatic title for ${address} failed: ${error.message}`);
           this.attempts.set(address, { state: "retry", key, at: Date.now() + RETRY });
