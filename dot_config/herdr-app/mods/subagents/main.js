@@ -3,16 +3,9 @@ import { h_flex, v_flex } from "gpui-base";
 import { checking, focused, layout, panes, props, run, setShared, shared, terminals, theme } from "herdr";
 
 const selectionKey = "fleet-dock.selection";
-const TOGGLE_WIDTH = 190;
 const TEXT = 13;
-const SMALL = 12;
 const icon = (name, size) => svg(`mods/fleet/${name}.svg`).size(size).flex_none();
 const tint = (color, opacity) => `${color.slice(0, 7)}${Math.round(opacity * 255).toString(16).padStart(2, "0")}`;
-
-function count(number, color) {
-  return h_flex().h(16).min_w(16).px(5).flex_none().items_center().justify_center().rounded_full()
-    .bg(tint(color, 0.15)).text_color(color).text_size(10.5).font_semibold().child(String(number));
-}
 
 function programIcon(program, color) {
   if (!program?.icon) return icon("terminal", 14).text_color(color);
@@ -100,7 +93,8 @@ export default class Subagents extends View {
   render() {
     const t = theme();
     const tree = layout();
-    const dock = tree?.children?.find(node => node.id === "focus")?.children.find(node => node.id === "dock");
+    const find = (node, id) => node?.id === id ? node : node?.children?.map(child => find(child, id)).find(Boolean);
+    const dock = find(tree, "dock");
     const screen = dock?.children.find(node => node.id === "dock-term");
     const tab = focused()?.tab;
     if (!dock || !tab) return div();
@@ -154,13 +148,8 @@ export default class Subagents extends View {
     state.blocked = new Set(blocked.map(terminal => terminal.address));
     const hidden = state.folded || children.length === 0;
     const address = hidden ? null : state.selected;
-    // With no sub-agent the footer block gives its width back, so the fleet bar's items reach the right edge.
-    const toggle = tree.children?.find(node => node.id === "bar-row")?.children.find(node => node.id === "dock-toggle");
-    const width = children.length ? TOGGLE_WIDTH : 0;
-    if (!checking() && (Boolean(dock.hidden) !== hidden || (screen?.content.terminal ?? null) !== address
-      || (toggle && toggle.size?.px !== width))) {
+    if (!checking() && (Boolean(dock.hidden) !== hidden || (screen?.content.terminal ?? null) !== address)) {
       dock.hidden = hidden;
-      if (toggle) toggle.size = { px: width };
       dock.children = dock.children.filter(node => node.id !== "dock-term");
       if (address) dock.children.push({
         id: "dock-term", type: "block", background: "background", padding: [0, 0],
@@ -169,17 +158,19 @@ export default class Subagents extends View {
       run("layout.set", { layout: tree });
     }
 
-    if (!children.length) return div().size_full().bg(t.chrome);
-    return h_flex().size_full().items_center().justify_end().px(10).bg(t.chrome)
-      // The same square panel button as the fleet bar's timeline toggle, highlighted while the dock shows.
-      .child(h_flex().id("toggle-dock").h(22).items_center().gap(6).pl(2).pr(7).rounded(6).cursor_pointer()
-        .text_size(SMALL).text_color(hidden ? t.muted : t.foreground).hover(style => style.bg(t.hover).text_color(t.foreground))
-        .tooltip(hidden ? "Show the sub-agents dock" : "Hide the sub-agents dock")
+    // The right end of the stage's title bar: the same background and bottom rule as the title beside it.
+    const strip = h_flex().size_full().items_center().justify_end().pr(10).bg(t.background).border_b(1).border_color(t.border);
+    if (!children.length) return strip;
+    const total = agents.length || programs.length;
+    return strip
+      .child(h_flex().id("toggle-dock").relative().size(26).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
+        .text_color(hidden ? t.muted : t.foreground).when(!hidden, el => el.bg(t.selected))
+        .hover(style => style.bg(t.hover).text_color(t.foreground))
+        .tooltip(`${hidden ? "Show" : "Hide"} the sub-agents dock (${total}${blocked.length ? `, ${blocked.length} need you` : ""})`)
+        // The block lets the window be dragged; a press on the button must not start a drag.
+        .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
         .on_click((_event, cx) => { state.folded = !state.folded; cx.notify(); })
-        .child(h_flex().size(18).flex_none().items_center().justify_center().rounded(4)
-          .when(!hidden, el => el.bg(t.selected)).child(icon("panel", 14)))
-        .child("Sub-agents")
-        .child(count(agents.length || programs.length, t.muted))
-        .when(blocked.length > 0, row => row.child(count(blocked.length, t.blocked))));
+        .child(svg("mods/subagents/panel-right.svg").size(15).flex_none())
+        .when(blocked.length > 0, el => el.child(div().absolute().top(3).right(3).size(7).rounded_full().bg(t.blocked))));
   }
 }
