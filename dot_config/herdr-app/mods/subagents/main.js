@@ -162,15 +162,23 @@ export default class Subagents extends View {
     const strip = h_flex().size_full().items_center().justify_end().pr(10).bg(t.background).border_b(1).border_color(t.border);
     if (!children.length) return strip;
     const total = agents.length || programs.length;
+    const working = agents.filter(terminal => terminal.status === "working").length;
+    // What the sub-agents are doing, before the icon: who needs the person first, then who works, else how many there are.
+    const [lead, number, tone] = blocked.length ? [div().size(7).rounded_full().bg(t.blocked), blocked.length, t.blocked]
+      : working ? [icon("spinner", 12).spin(1100), working, t.working]
+      : [null, total, null];
     return strip
-      .child(h_flex().id("toggle-dock").relative().size(26).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
-        .text_color(hidden ? t.muted : t.foreground).when(!hidden, el => el.bg(t.selected))
-        .hover(style => style.bg(t.hover).text_color(t.foreground))
-        .tooltip(`${hidden ? "Show" : "Hide"} the sub-agents dock (${total}${blocked.length ? `, ${blocked.length} need you` : ""})`)
+      .child(h_flex().id("toggle-dock").h(26).flex_none().items_center().gap(6).pl(8).pr(6).rounded(6).cursor_pointer()
+        .text_size(12).font_medium().text_color(tone ?? (hidden ? t.muted : t.foreground))
+        .when(Boolean(tone), el => el.bg(tint(tone, hidden ? 0.14 : 0.2)))
+        .when(!tone && !hidden, el => el.bg(t.selected))
+        .hover(style => style.bg(tone ? tint(tone, 0.26) : t.hover))
+        .tooltip(`${hidden ? "Show" : "Hide"} the sub-agents dock: ${total} in all${working ? `, ${working} working` : ""}${blocked.length ? `, ${blocked.length} need you` : ""}`)
         // The block lets the window be dragged; a press on the button must not start a drag.
         .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
         .on_click((_event, cx) => { state.folded = !state.folded; cx.notify(); })
-        .child(svg("mods/subagents/panel-right.svg").size(15).flex_none())
-        .when(blocked.length > 0, el => el.child(div().absolute().top(3).right(3).size(7).rounded_full().bg(t.blocked))));
+        .when(Boolean(lead), el => el.child(lead))
+        .child(String(number))
+        .child(svg("mods/subagents/panel-right.svg").size(15).flex_none()));
   }
 }
