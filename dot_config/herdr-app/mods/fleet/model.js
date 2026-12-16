@@ -123,6 +123,7 @@ export function build(input) {
   const { now, self, machines, links, spaces, agents, terminals, panes, finished, pots, errors, seen, pick: shown = null, view: asked = null } = input;
   const from = now - PAST, to = now + FUTURE;
   const tabsById = new Map(spaces.flatMap(space => space.tabs.map(tab => [tab.id, tab])));
+  const spaceOfTab = new Map(spaces.flatMap(space => space.tabs.map(tab => [tab.id, space.id])));
   const places = new Map(spaces.flatMap(space => space.tabs.map(tab => [tab.id, `${space.name} / ${tab.name}`])));
   const paneCounts = new Map();
   for (const pane of panes) paneCounts.set(pane.tab, (paneCounts.get(pane.tab) ?? 0) + 1);
@@ -180,6 +181,7 @@ export function build(input) {
 
   // The agents view holds the machines that are not Pots. Each entry is a row followed by the rows under it.
   const lists = { blocked: [], working: [], done: [], idle: [] };
+  const offline = new Map(machines.filter(name => !isPot.has(name) && !reachable(name)).map(name => [name, []]));
   // A Pot machine's own panes: the terminals the person opened there.
   const yours = Object.fromEntries(potMachines.map(name => [name, []]));
   const order = [];
@@ -189,6 +191,7 @@ export function build(input) {
   const file = (row, kids, state = row.s) => {
     const entry = [row, ...kids];
     if (isPot.has(row.machine)) yours[row.machine].push(entry);
+    else if (offline.has(row.machine)) offline.get(row.machine).push(entry);
     else lists[state in lists ? state : "idle"].push(entry);
   };
 
@@ -203,7 +206,7 @@ export function build(input) {
     const place = `${a.space_name} / ${a.tab_name}`;
     order.push(a.address);
     file({
-      id: `t:${a.address}`, machine, s: a.status, kind: "agent", program: a.program ?? null, address: a.address, tab: a.tab, project: folder, branch: pane?.branch ?? null,
+      id: `t:${a.address}`, machine, s: a.status, kind: "agent", program: a.program ?? null, address: a.address, tab: a.tab, project: folder, cwd: pane?.cwd ?? null, branch: pane?.branch ?? null,
       t: agentTitle(a) || app, sub: away(machine, folder), meta: a.since ? span(now - a.since) : "", since: a.since,
       tip: ["Agent", app, machine, place, pane?.cwd, pane?.branch].filter(Boolean).join(" · "), pick: { type: "pane", pane: a.pane, terminal: a.address },
     }, kids, state);
@@ -214,7 +217,7 @@ export function build(input) {
     if (!p.terminal || listed.has(p.terminal)) continue;
     const machine = machineOf(p.terminal, self);
     const program = p.program?.name ?? "terminal";
-    file({ id: `t:${p.terminal}`, machine, s: "idle", kind: "terminal", program: p.program ?? null, address: p.terminal, tab: p.tab, project: project(p.cwd), branch: p.branch ?? null,
+    file({ id: `t:${p.terminal}`, machine, s: "idle", kind: "terminal", program: p.program ?? null, address: p.terminal, tab: p.tab, project: project(p.cwd), cwd: p.cwd ?? null, branch: p.branch ?? null,
       t: p.name || program, sub: away(machine, project(p.cwd)), meta: "", tip: ["Terminal", program, machine, places.get(p.tab), p.cwd].filter(Boolean).join(" · "),
       pick: { type: "pane", pane: p.pane, terminal: p.terminal } }, helpers(p.terminal));
   }
@@ -226,7 +229,7 @@ export function build(input) {
     const machine = machineOf(k.address, self);
     if (isPot.has(machine)) { if (!workers.has(machine)) workers.set(machine, []); workers.get(machine).push(k); continue; }
     if (k.parent && paneOf.has(k.parent)) continue;
-    file({ id: `t:${k.address}`, machine, s: "run", kind: "terminal", program: k.program ?? null, address: k.address, project: project(k.cwd), branch: null,
+    file({ id: `t:${k.address}`, machine, s: "run", kind: "terminal", program: k.program ?? null, address: k.address, project: project(k.cwd), cwd: k.cwd ?? null, branch: null,
       t: k.name || k.program?.name || bare(k.address), sub: away(machine, "background"), meta: "", tip: `Background terminal · ${k.address}${k.cwd ? ` · ${k.cwd}` : ""}`, pick: pick(k) }, []);
   }
 
@@ -408,21 +411,28 @@ export function build(input) {
   const homes = new Map();
   for (const entry of lists.idle) {
     const [row] = entry;
-    const key = (row.tab && homes.get(row.tab)) ?? `f:${row.machine}/${row.project ?? ""}`;
+    const key = (row.tab && homes.get(row.tab)) ?? `f:${row.machine}:${row.cwd ?? ""}`;
     if (row.tab && !homes.has(row.tab)) homes.set(row.tab, key);
-    if (!folders.has(key)) folders.set(key, { key, machine: row.machine, project: row.project, branch: null, entries: [] });
+    // Where a new terminal of this folder starts: the space and the folder of its first row.
+    if (!folders.has(key)) folders.set(key, { key, machine: row.machine, project: row.project, branch: null, entries: [],
+      space: row.tab ? spaceOfTab.get(row.tab) ?? null : null, cwd: row.cwd ?? null });
     const f = folders.get(key);
     f.branch ??= row.branch;
     f.entries.push(entry);
   }
   const rest = [...folders.values()].flatMap(f => [
-    { id: f.key, kind: "folder", fold: f.key, shut: false, icon: "folder", machine: f.machine, s: "none", t: f.project ?? "no folder",
-      sub: away(f.machine, f.branch), meta: "", tip: [plural(f.entries.length, "agent"), f.machine, f.project, f.branch].filter(Boolean).join(" · "), pick: null },
+    { id: f.key, kind: "folder", fold: f.key, shut: false, icon: "folder", machine: f.machine, space: f.space, cwd: f.cwd, s: "none", t: f.project ?? "no folder",
+      sub: away(f.machine, f.branch), meta: "", tip: [plural(f.entries.length, "agent"), f.machine, f.cwd, f.branch].filter(Boolean).join(" · "), pick: null },
     ...byTab(f.entries).flat().map(row => ({ ...row, in: row.in ?? f.key, sub: row.kind === "worker" ? row.sub : row.project && row.project !== f.project ? row.project : "" })),
   ]);
-  const offline = machines.filter(name => !isPot.has(name) && !reachable(name))
-    .map(name => ({ id: `m:${name}`, machine: name, s: "off", kind: "machine", t: name, sub: "", meta: links[name]?.since_ms ? `since ${stamp(links[name].since_ms, now)}` : "",
-      tip: links[name]?.why ?? "no connection", pick: null }));
+  const unreachable = [...offline].flatMap(([name, entries]) => [
+    { id: `m:${name}`, machine: name, s: "off", kind: "machine", t: name, sub: "", meta: links[name]?.since_ms ? `since ${stamp(links[name].since_ms, now)}` : "",
+      tip: links[name]?.why ?? "no connection", pick: null },
+    ...byTab(entries).flat().map(r => ({ ...r,
+      indent: true, sub: r.project ?? "", s: r.exited ? r.s : "off", meta: r.exited ? r.meta : "",
+      tip: `Last known · ${r.tip}`, pick: null,
+    })),
+  ]);
   // Working: the longest at work first. To look at: the most recent first.
   lists.working.sort((a, b) => (a[0].since ?? now) - (b[0].since ?? now));
   lists.done.sort((a, b) => (b[0].since ?? 0) - (a[0].since ?? 0));
@@ -431,7 +441,7 @@ export function build(input) {
     section("blocked", "Needs you", "blocked", byTab(lists.blocked).flat(), { fold: "agents/blocked" }),
     section("working", "Working", "working", byTab(lists.working).flat(), { fold: "agents/working" }),
     section("idle", "Open", null, rest, { fold: "agents/idle", count: lists.idle.length }),
-    section("off", "Unreachable", null, offline, { fold: "agents/off" }),
+    section("off", "Unreachable", null, unreachable, { fold: "agents/off", count: offline.size }),
   ] };
   tabs.unshift({ key: "agents", label: "Agents", pot: false, needs: lists.blocked.length, working: lists.working.length, alarm: false,
     tip: `The agents and terminals of ${machines.filter(name => !isPot.has(name)).join(", ")}` });

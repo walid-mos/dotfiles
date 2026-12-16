@@ -268,6 +268,15 @@ export function shell(machine, self, command) {
   else run("space.new", { name: machine, machine: machine === self ? "" : machine, ...(command ? { tab: command, ...program } : {}) });
 }
 
+/** A terminal in a folder of the queue: a tab in that folder's space, or a new space on its machine when it has none. */
+export function terminalIn(folder, self) {
+  if (picked()) setShared("fleet.pick", null);
+  showStage("main");
+  const at = folder.cwd ? { folder: folder.cwd } : {};
+  if (folder.space && spaces().some(s => s.id === folder.space)) run("tab.new", { space: folder.space, ...at });
+  else run("space.new", { machine: folder.machine === self ? "" : folder.machine, ...at });
+}
+
 /** Marks the failed wakes of these machines seen without opening them; the stage leaves the ones it was showing. */
 export function dismiss(names) {
   const seen = { ...(shared("fleet.seen") ?? {}) };

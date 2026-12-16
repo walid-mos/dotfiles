@@ -4,7 +4,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { keys, openOverlay, run, setAgentOrder, window } from "herdr";
 import { clock, holds, stamp } from "./model.js";
-import { currentId, dismiss, isShut, model, open, setView, shownSections, toggleFold } from "./store.js";
+import { currentId, dismiss, isShut, model, open, setView, shownSections, terminalIn, toggleFold } from "./store.js";
 import { along, hoursOf, laneMarks } from "./timeline.js";
 import { LABEL, MICRO, SMALL, TEXT, action, control, count, icon, meter, pill, row, shortcut, spinner, tint } from "./ui.js";
 
@@ -22,7 +22,7 @@ export function top(t) {
       .child(icon("search", 13)).child(div().flex_1().min_w(0).truncate().child("Search or run"))
       .when(Boolean(palette), el => el.child(div().flex_none().h(16).px(4).rounded(4).bg(tint(t.foreground, 0.06)).text_size(MICRO).line_height("16px").child(shortcut(palette, mac)))))
     .child(control(box("new").w(26).flex_none().justify_center().tooltip("New terminal, agent, space or worktree")
-      .on_click(() => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
+      .on_click(() => openOverlay({ mod: "fleet-new", kind: "popup", width: 250, height: 560 })))
       .child(icon("plus", 14)));
 }
 
@@ -122,6 +122,9 @@ export class Queue {
           onClick: folder ? () => toggleFold(r.fold, r.shut) : r.pick ? () => open(r.pick) : null,
           onHover: folder ? (over, cx) => { if (over) this.hovered = r.id; else if (this.hovered === r.id) this.hovered = null; cx.notify(); } : null,
           peek: this.hovered === r.id,
+          // A folder of the open list takes a terminal while the pointer is on it.
+          actions: folder && r.icon === "folder" && this.hovered === r.id
+            ? [action(t, `new-${r.id}`, "plus", `New terminal in ${r.t} · ${r.machine}`, () => terminalIn(r, m.data.self))] : null,
         });
       });
       const rows = [];

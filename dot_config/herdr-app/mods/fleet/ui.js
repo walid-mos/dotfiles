@@ -86,7 +86,9 @@ export function row(t, r, { current = false, onClick = null, onHover = null, act
     .child(div().flex_none().text_size(SMALL).font_medium().text_color(t.foreground).child(r.t))
     .child(div().min_w(0).truncate().font_family(mono()).text_size(MICRO).text_color(t.dim).child(r.sub ?? ""))
     .child(div().flex_1())
-    .when(r.shut || peek, el => el.child(icon(r.shut ? "chevron-right" : "chevron-down", 11).text_color(t.dim)));
+    .child(div().w(20).flex_none().children(actions ?? []))
+    .child(div().w(11).flex_none().when(r.shut || peek, el =>
+      el.child(icon(r.shut ? "chevron-right" : "chevron-down", 11).text_color(t.dim))));
   // Under the title of what started it, one step further for each level; one that needs the person is not dimmed.
   if (r.kind === "worker" || (r.kind === "folder" && !r.icon)) return base(22, 6).pl(33 + ((r.d ?? 1) - 1) * 14).pr(8).gap(6).text_size(LABEL)
     .text_color(r.s === "blocked" ? t.foreground : t.dim)
