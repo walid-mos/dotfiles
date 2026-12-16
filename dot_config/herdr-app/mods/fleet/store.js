@@ -4,7 +4,7 @@ import { agents, exec, focused, hc, layout, machines, panes, run, setShared, sha
 import * as pots from "./pots.js";
 import { PAST, build, failed, holds, rowId } from "./model.js";
 
-const DATA = "fleet.data", VERSION = 3;
+const DATA = "fleet.data", VERSION = 4;
 // How often each machine is asked: its bots and children, then the slower listings (wakes, routines, context).
 const FAST = 30000, SLOW = 300000, RECHECK = 3600000;
 // How often the poller looks at whether a round is due: a window that shows again is asked about without a long wait.
@@ -23,7 +23,7 @@ const script = slow => [
   ...(slow ? [part("routines", "pots routine list"), part("context", "pots context"), part("trace", `pots trace -n ${WAKES}`),
     part("tz", "date +%z")] : []),
 ].join("\n");
-const errorsScript = ids => ids.map(id => `echo "@@errors ${id}"; pots trace ${id} 2>&1 | grep -F ERROR | head -60; echo "@@exit 0"`).join("\n");
+const errorsScript = ids => ids.map(id => `echo "@@errors ${id}"; if trace=$(pots trace ${id} 2>&1); then printf '%s\\n' "$trace" | grep -E 'ERROR|send send=[^ ]+ to=discord:[^ ]+ +result=sent |call channel=discord method=PATCH /channels/[0-9]+/messages/[0-9]+ |^content\\[BASE_TYPE_MAX_LENGTH\\]'; echo "@@exit 0"; else printf '%s\\n' "$trace"; echo "@@exit 1"; fi`).join("\n");
 
 function parts(stdout) {
   const out = {};
@@ -138,7 +138,7 @@ export class Poller {
     }
   }
 
-  // Why each failed wake failed: the ERROR lines of its trace, read once per wake.
+  // Read each failed wake's errors and subsequent Discord delivery outcomes once.
   async classify(on, key) {
     for (let round = 0; round < 4; round++) {
       const known = data().errors;
@@ -150,7 +150,9 @@ export class Poller {
       change(next => {
         for (const p of got) {
           const lines = p.lines.filter(l => l.trim());
-          next.errors[p.arg] = lines.length ? pots.parseTraceErrors(lines) : { serious: true, text: "see its trace" };
+          next.errors[p.arg] = p.exit === 0 && lines.some(line => line.includes("ERROR "))
+            ? pots.parseTraceErrors(lines)
+            : { serious: true, text: p.exit === 0 ? "see its trace" : `could not read trace: ${lines[0] ?? "pots trace failed"}` };
         }
         const kept = new Set(Object.values(next.machines).flatMap(m => (m.wakes ?? []).map(w => w.id)));
         for (const id of Object.keys(next.errors)) if (!kept.has(id)) delete next.errors[id];

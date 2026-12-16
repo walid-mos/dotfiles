@@ -109,16 +109,37 @@ export function parseTrace(text, offset) {
   return { wakes, unparsed };
 }
 
+// A Discord length rejection is resolved by a later send to the same destination or edit of the same message.
+function recoveredDiscordErrors(lines) {
+  const sent = new Set(), edited = new Set(), recovered = new Set();
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const line = lines[index];
+    const send = /^send send=\S+ to=(discord:\S+)\s+(.*)$/.exec(line);
+    const edit = /^call channel=discord method=PATCH (\/channels\/\d+\/messages\/\d+)\s+(.*)$/.exec(line);
+    if (send?.[2].startsWith("result=sent ")) sent.add(send[1]);
+    if (edit && !edit[2].includes("ERROR ")) edited.add(edit[1]);
+    const sendRecovered = send && sent.has(send[1]) && / ERROR Discord allows at most 2000 characters in one message; this one has \d+\. Send it in parts\.$/.test(send[2]);
+    const editRecovered = edit && edited.has(edit[1]) && edit[2].endsWith("ERROR Error: Discord answered 400, code 50035: Invalid Form Body")
+      && lines[index + 1] === "content[BASE_TYPE_MAX_LENGTH]: Must be 2000 or fewer in length.";
+    if (!sendRecovered && !editRecovered) continue;
+    recovered.add(index);
+    const tool = sendRecovered ? "send" : "call";
+    if (lines[index - 1]?.startsWith(`tool ${tool} call → faulted `)) recovered.add(index - 1);
+  }
+  return recovered;
+}
+
 /**
- * The ERROR lines of one wake's trace (`pots trace <id> | grep -F ERROR`), in order.
- * A tool that threw or was interrupted is an error the agent saw and carried on from, so it is not serious, except `send`:
- * a message that was not delivered. Everything else (a model request, a judge, a send) is serious,
- * and so is anything this does not recognise.
+ * Read the error lines and Discord delivery outcomes from one wake, in trace order.
+ * Ordinary tool failures are handled by the agent. Delivery, model and judge failures and unknown errors need attention,
+ * except when the trace shows delivery recovered after a Discord length rejection.
  */
-export function parseTraceErrors(lines) {
+export function parseTraceErrors(rawLines) {
+  const lines = rawLines.map(line => line.replace(/^[\s│├└─]+/, "").trimEnd());
+  const recovered = recoveredDiscordErrors(lines);
   let tool = null, text = null, serious = false, first = null;
-  for (const raw of lines) {
-    const line = raw.replace(/^[\s│├└─]+/, "");
+  for (const [index, line] of lines.entries()) {
+    if (recovered.has(index)) continue;
     const at = line.indexOf("ERROR ");
     if (at < 0) continue;
     const message = line.slice(at + 6).trim();
