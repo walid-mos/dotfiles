@@ -27,16 +27,19 @@ export function top(t) {
 }
 
 // The switch: each view with what needs the person there (a count, or a warning when a Pot cannot work) and what runs.
+// Each tab is as wide as its name and the tabs wrap onto a new line, so a name is never cut however many Pots there
+// are; a Pot's tab drops the "pot-" every Pot's name starts with, and its tooltip keeps the whole name.
 function views(t, m) {
-  return h_flex().flex_none().h(30).mx(2).mb(8).p(2).gap(2).rounded(8).bg(tint(t.foreground, 0.05))
+  return h_flex().flex_none().flex_wrap().mx(2).mb(8).p(2).gap(2).rounded(8).bg(tint(t.foreground, 0.05))
     .children(m.tabs.map(tab => {
       const on = tab.key === m.view;
-      return h_flex().id(`view-${tab.key}`).flex_1().min_w(0).h(26).px(4).gap(5).items_center().justify_center().rounded(6).cursor_pointer()
-        .text_size(SMALL).text_color(on ? t.foreground : t.muted).tooltip(tab.tip)
+      const short = tab.pot ? tab.label.replace(/^pot-/, "") : tab.label;
+      return h_flex().id(`view-${tab.key}`).flex_none().flex_grow(1).h(26).px(8).gap(5).items_center().justify_center().rounded(6).cursor_pointer()
+        .text_size(SMALL).text_color(on ? t.foreground : t.muted).tooltip(tab.pot ? `${tab.label}${tab.tip ? ` · ${tab.tip}` : ""}` : tab.tip)
         .when(on, el => el.bg(t.surface).shadow_sm().font_medium())
         .when(!on, el => el.hover(s => s.text_color(t.foreground)))
         .on_click(() => setView(tab.key))
-        .child(div().min_w(0).truncate().child(tab.label))
+        .child(div().whitespace_nowrap().child(short))
         .when(tab.alarm, el => el.child(icon("alert", 12).text_color(t.blocked)))
         .when(tab.needs > 0, el => el.child(count(t, tab.needs, t.blocked)))
         .when(tab.working > 0, el => el.child(h_flex().gap(3).flex_none().items_center().text_color(t.working).child(spinner(t, 11))
