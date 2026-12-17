@@ -7,8 +7,7 @@
 //   { state: "no-vault-session", login } Inco only: the Infisical CLI holds no session on this Mac, and `login`
 //                                      is the command (argv) that logs it in
 // A snapshot holds one reading per source and the time it was taken. No snapshot yet means loading.
-// magpie serves Antigravity but refuses to read its usage (asking Google every few minutes puts the account at
-// risk), so agy itself is asked, rarely, on the magpie host where the account is signed in.
+// The Antigravity account lives on the Magpie host, where the quota collector shares agy's reading with Ops.
 // magpie knows nothing of the Inco account but what its key spent, so Inco's own figures come from its console,
 // read by inco.mjs (its header says how).
 // TypeSafe publishes no balance and its console turns away any client but a browser, so Jev's card shows what magpie
@@ -20,10 +19,9 @@ export const SNAPSHOT = "usage.snapshot.daily";
 export const POLL_MS = 60_000;
 // The console is two requests through its sign-in: read it less often than magpie, which answers from memory.
 const INCO_MS = 5 * 60_000;
-// Antigravity's reading is kept this long between a person's refreshes: each one is a question to Google.
+// The host throttles reads from Herdr and Ops together.
 const AGY_MS = 60 * 60_000;
-// What a person typing /usage at agy's prompt gets, in the home magpie's agy-tui plugin gave the account.
-const AGY_REMOTE = `runuser -u magpie -- sh -c 'set -- /home/magpie/.local/state/magpie-agy-tui/accounts/*; [ -d "$1" ] && [ $# -eq 1 ] || { echo "magpie holds $# Antigravity accounts where one is expected" >&2; exit 2; }; cd /tmp && HOME=$1 exec /home/magpie/.local/bin/agy --print-timeout 45s -p /usage'`;
+const AGY_REMOTE = "runuser -u magpie -- python3 /usr/local/lib/magpie-telemetry/collect-gemini-quota.py";
 const AGY = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "magpie", AGY_REMOTE];
 // magpie prints every request of the last 30 days to count Jev's: read it less often than the quotas.
 const JEV_MS = 5 * 60_000;
@@ -81,23 +79,15 @@ async function readInco() {
   return { ...JSON.parse(run.stdout), at: Date.now() };
 }
 
-/** agy prints one line per limit: group, "<Window> Limit Remaining", percent left, reset time (1970 when none). */
 async function readAgy() {
-  const run = await exec("ssh", AGY, { timeout: 70_000 });
-  if (run.code !== 0) throw new Error(run.stderr.trim() || run.stdout.trim() || `agy's /usage exited with ${run.code}`);
-  const windows = [];
-  for (const line of run.stdout.split("\n")) {
-    const [group, name, left, at] = line.split("\t");
-    const remaining = /^(\d+(?:\.\d+)?)%$/.exec(left ?? "");
-    // The Claude and GPT limits are left out: the user reads Antigravity for its Gemini models only.
-    if (!remaining || !/^Gemini/.test(group)) continue;
-    const window = { name: `${group} · ${name.replace(/ Limit Remaining$/, "").toLowerCase()}`, remaining: Number(remaining[1]), used: 100 - Number(remaining[1]) };
-    if (Date.parse(at) > 0) window.resetsAt = at;
-    windows.push(window);
+  const run = await exec("ssh", AGY, { timeout: 65_000 });
+  if (run.code !== 0) throw new Error(run.stderr.trim() || `the Gemini quota collector exited with ${run.code}`);
+  const quota = JSON.parse(run.stdout);
+  const at = Date.parse(quota?.at);
+  if (quota?.provider !== "antigravity" || !Number.isFinite(at) || !quota.windows?.length) {
+    throw new Error("the Gemini quota collector returned no valid reading");
   }
-  if (windows.length === 0) throw new Error(`agy's /usage gave no limit: ${run.stdout.trim().split("\n")[0] || "empty answer"}`);
-  const at = Date.now();
-  return { state: "ready", at, entry: { provider: "antigravity", name: "Antigravity", windows, readAt: new Date(at).toISOString() } };
+  return { state: "ready", at, entry: { ...quota, readAt: quota.at } };
 }
 
 /** Jev's calls since this Mac's midnight, over 7 days and over 30 days, as magpie counted them. */
