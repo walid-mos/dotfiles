@@ -7,8 +7,9 @@
 
 set -euo pipefail
 
-readonly POTS=(perso nextnode accor)
 readonly ROOT_DIR="$HOME/Documents/Pots"
+readonly ICLOUD_DOCUMENTS="$HOME/Library/Mobile Documents/com~apple~CloudDocs/Documents"
+readonly REGISTRY="$HOME/.local/state/pots-sync/hosts"
 readonly CACHE_DIR="$HOME/Library/Caches/pots-sync"
 readonly TMP_DIR="$CACHE_DIR/tmp"
 readonly ALERT_DIR="$CACHE_DIR/alerts"
@@ -139,6 +140,66 @@ check_root_access() {
   return 0
 }
 
+valid_pot_name() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$ ]]
+}
+
+check_icloud_documents() {
+  if [[ ! "$HOME/Documents" -ef "$ICLOUD_DOCUMENTS" ]]; then
+    log "ERROR: enable iCloud Drive Desktop & Documents on this Mac to register Pots" >&2
+    return 1
+  fi
+}
+
+register_pot() (
+  if [[ "$#" -ne 1 ]] || ! valid_pot_name "$1"; then
+    log "ERROR: register requires one valid Pot name" >&2
+    return 2
+  fi
+  local pot="$1" config alias pins dir
+  check_icloud_documents
+  config=$(/usr/bin/ssh -G -T -- "$pot")
+  alias=$(awk '$1 == "hostkeyalias" { print $2 }' <<< "$config")
+  if [[ ! "$alias" =~ ^proxmox-[a-z0-9-]+$ ]]; then
+    log "ERROR: $pot has no vmfactory SSH host key alias" >&2
+    return 1
+  fi
+  ensure_private_dir "$REGISTRY"
+  pins=$(mktemp "$REGISTRY/.register.XXXXXX")
+  trap 'rm -f -- "$pins"' EXIT
+  if ! awk -v alias="$alias" '$1 == alias { print; found = 1 } END { exit !found }' \
+      "$HOME/.ssh/known_hosts" > "$pins"; then
+    log "ERROR: no pinned SSH host key for $pot ($alias)" >&2
+    return 1
+  fi
+  /usr/bin/ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 \
+    -o "UserKnownHostsFile=$pins" -o GlobalKnownHostsFile=/dev/null -o VerifyHostKeyDNS=no \
+    -o KnownHostsCommand=none -o ControlPath=none -o UpdateHostKeys=no -o ForwardAgent=no \
+    -o ForwardX11=no -o ClearAllForwardings=yes -l pot -- "$pot" \
+    'test -x /usr/bin/rsync || { echo "Missing /usr/bin/rsync on Pot" >&2; exit 1; }; install -d -m 700 "$HOME/inbox" "$HOME/outbox"' </dev/null
+
+  for dir in "$ROOT_DIR" "$ROOT_DIR/$pot" "$ROOT_DIR/$pot/inbox" "$ROOT_DIR/$pot/outbox"; do
+    if [[ -L "$dir" ]]; then
+      log "ERROR: refusing symbolic link $dir" >&2
+      return 1
+    fi
+    mkdir -p -- "$dir"
+  done
+  mv -fh -- "$pins" "$REGISTRY/$pot"
+  log "Registered $pot at $ROOT_DIR/$pot"
+)
+
+registered_pots() {
+  local pin pot
+  for pin in "$REGISTRY"/*; do
+    pot=${pin##*/}
+    if valid_pot_name "$pot" && [[ -f "$pin" && ! -L "$pin" ]] &&
+        grep -Fqxf "$pin" "$HOME/.ssh/known_hosts"; then
+      printf '%s\n' "$pot"
+    fi
+  done
+}
+
 # Check for iCloud placeholders (.icloud or SF_DATALESS flag) and trigger download if any exist.
 # Returns: 0 = ready, 2 = waiting on iCloud, 1 = error.
 check_icloud_ready() {
@@ -178,7 +239,7 @@ check_icloud_ready() {
 }
 
 sync_inbox() {
-  local pot="$1"
+  local pot="$1" rsh="$2"
   local local_inbox="$ROOT_DIR/$pot/inbox"
 
   if [[ -L "$local_inbox" || ! -d "$local_inbox" ]]; then
@@ -226,7 +287,7 @@ sync_inbox() {
     --itemize-changes \
     --timeout="$RSYNC_IO_TIMEOUT" \
     --rsync-path=/usr/bin/rsync \
-    -e "$SSH_RSH" \
+    -e "$rsh" \
     "${RSYNC_EXCLUDES[@]}" \
     "$local_inbox/" "$pot:/home/pot/inbox/" 2>"$err_file") || rc=$?
 
@@ -248,7 +309,7 @@ sync_inbox() {
 }
 
 sync_outbox() {
-  local pot="$1"
+  local pot="$1" rsh="$2"
   local local_outbox="$ROOT_DIR/$pot/outbox"
   local stage_dir="$CACHE_DIR/$pot/outbox-stage"
 
@@ -275,7 +336,7 @@ sync_outbox() {
     --max-size="$MAX_SINGLE_OUTBOX_FILE" \
     --timeout="$RSYNC_IO_TIMEOUT" \
     --rsync-path=/usr/bin/rsync \
-    -e "$SSH_RSH" \
+    -e "$rsh" \
     "${RSYNC_EXCLUDES[@]}" \
     "$pot:/home/pot/outbox/" "$stage_dir/" >/dev/null 2>"$err_file" || rc=$?
 
@@ -346,6 +407,17 @@ sync_outbox() {
 run_pot_direction() {
   local pot="$1" direction="$2"
   local key="$pot:$direction"
+  local pin="$REGISTRY/$pot" alias rsh
+  if ! grep -Fqxf "$pin" "$HOME/.ssh/known_hosts"; then
+    log "ERROR [$key]: $pot has no active pinned registration" >&2
+    return 1
+  fi
+  if [[ -L "$ROOT_DIR" || -L "$ROOT_DIR/$pot" || ! -d "$ROOT_DIR/$pot" ]]; then
+    log "ERROR [$key]: expected a real directory at $ROOT_DIR/$pot" >&2
+    return 1
+  fi
+  alias=$(awk 'NR == 1 { print $1; exit }' "$pin")
+  rsh="$SSH_RSH -o 'UserKnownHostsFile=$pin' -o GlobalKnownHostsFile=/dev/null -o VerifyHostKeyDNS=no -o KnownHostsCommand=none -o ControlPath=none -o UpdateHostKeys=no -o HostKeyAlias=$alias -l pot"
   local lock_dir="$CACHE_DIR/$pot.lock.d"
 
   ensure_private_dir "$CACHE_DIR"
@@ -364,9 +436,9 @@ run_pot_direction() {
   LAST_ERROR_IMMEDIATE=0
   local rc=0
   if [[ "$direction" == "inbox" ]]; then
-    sync_inbox "$pot" || rc=$?
+    sync_inbox "$pot" "$rsh" || rc=$?
   else
-    sync_outbox "$pot" || rc=$?
+    sync_outbox "$pot" "$rsh" || rc=$?
   fi
   rmdir "$lock_dir" 2>/dev/null || true
 
@@ -403,23 +475,26 @@ sync_once() {
         [[ "$#" -gt 0 ]] || { echo "missing value for --direction" >&2; return 2; }
         direction="$1"
         ;;
-      perso|nextnode|accor)
-        selected+=("$1")
-        ;;
       *)
-        echo "unknown argument: $1" >&2
-        return 2
+        if ! valid_pot_name "$1"; then
+          echo "invalid Pot name: $1" >&2
+          return 2
+        fi
+        selected+=("$1")
         ;;
     esac
     shift
   done
 
-  [[ "${#selected[@]}" -eq 0 ]] && selected=("${POTS[@]}")
-
   check_root_access || return 1
 
   local ok=0 pot
-  for pot in "${selected[@]}"; do
+  if [[ "${#selected[@]}" -eq 0 ]]; then
+    while IFS= read -r pot; do
+      selected+=("$pot")
+    done < <(registered_pots)
+  fi
+  for pot in "${selected[@]+"${selected[@]}"}"; do
     if [[ "$direction" == "both" || "$direction" == "inbox" ]]; then
       run_pot_direction "$pot" inbox || ok=1
     fi
@@ -459,18 +534,11 @@ watch_loop() {
   trap cleanup_watch EXIT
   trap handle_stop TERM INT
 
-  log "starting pots-sync watch for ${POTS[*]} (inbox=${INBOX_SCAN_SECONDS}s, outbox=${OUTBOX_POLL_SECONDS}s)"
-  sync_once || true
+  log "starting pots-sync watch (inbox=${INBOX_SCAN_SECONDS}s, outbox=${OUTBOX_POLL_SECONDS}s)"
 
-  # Indexed parallel arrays (macOS /bin/bash is 3.2, no associative arrays).
-  local synced_fp=() pending_fp=() i
-  for i in "${!POTS[@]}"; do
-    synced_fp[i]=$(inbox_fingerprint "${POTS[$i]}" || true)
-    pending_fp[i]=""
-  done
-
-  local last_outbox
-  last_outbox=$(date +%s)
+  # Indexed parallel arrays for macOS Bash 3.2. Reset a slot when its Pot changes.
+  local synced_fp=() pending_fp=() tracked_pots=() i pot fp
+  local last_outbox=0
 
   while [[ "$STOP_REQUESTED" -eq 0 ]]; do
     sleep "$INBOX_SCAN_SECONDS"
@@ -487,10 +555,14 @@ watch_loop() {
       continue
     fi
 
-    for i in "${!POTS[@]}"; do
+    i=0
+    while IFS= read -r pot; do
       [[ "$STOP_REQUESTED" -eq 0 ]] || break
-      local pot="${POTS[$i]}"
-      local fp
+      if [[ "${tracked_pots[$i]:-}" != "$pot" ]]; then
+        tracked_pots[i]="$pot"
+        synced_fp[i]=""
+        pending_fp[i]=""
+      fi
       fp=$(inbox_fingerprint "$pot" || true)
 
       if [[ "$fp" != "${synced_fp[$i]}" ]]; then
@@ -510,7 +582,9 @@ watch_loop() {
       if [[ "$do_outbox" -eq 1 ]]; then
         run_pot_direction "$pot" outbox || true
       fi
-    done
+      i=$((i + 1))
+    done < <(registered_pots)
+    tracked_pots=("${tracked_pots[@]:0:i}")
 
     [[ "$do_outbox" -eq 1 ]] && last_outbox="$now"
   done
@@ -525,10 +599,12 @@ main() {
   local cmd="${1:-}"
   shift || true
   case "$cmd" in
+    check) check_icloud_documents ;;
+    register) register_pot "$@" ;;
     once)  sync_once "$@" ;;
     watch) watch_loop ;;
     *)
-      echo "usage: pots-sync <once [--direction both|inbox|outbox] [pot...]|watch>" >&2
+      echo "usage: pots-sync <check|register <pot>|once [--direction both|inbox|outbox] [pot...]|watch>" >&2
       return 2
       ;;
   esac
