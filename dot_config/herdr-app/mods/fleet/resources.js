@@ -212,7 +212,7 @@ export class Resources {
     const v = down ? null : entry?.latest;
     const extra = !full && v && brief ? brief(v) : [null, null];
     const detail = (text, more) => [text, more].filter(Boolean).join(" · ");
-    return v_flex().id(`resource-${key}`).flex_1().flex_basis(0).min_w(320).p(full ? 10 : 8).gap(full ? 6 : 4).rounded(8).border(1).border_color(t.border)
+    return v_flex().id(`resource-${key}`).flex_1().flex_basis(0).min_w(0).p(full ? 10 : 8).gap(full ? 6 : 4).rounded(8).border(1).border_color(t.border)
       .bg(tint(t.foreground, 0.025)).when(Boolean(down), el => el.opacity(0.55))
       .when(Boolean(onClick), el => el.hover(s => s.border_color(tint(t.foreground, 0.3))).on_click(onClick))
       .child(h_flex().h(22).min_w(0).gap(7).items_center().whitespace_nowrap()
@@ -312,7 +312,7 @@ export class Resources {
       .child(div().font_medium().text_color(t.muted).child(text)).child(div().text_color(t.dim).child(String(count)));
     // Compact, the cards and the Pots' table speak for themselves: their section titles give the height to the charts.
     const machines = v_flex().min_w(0).gap(4).when(full, el => el.child(title("Machines", computers.length + 1)))
-      .child(h_flex().min_w(0).gap(10).flex_wrap().items_stretch().children(this.machines(t, computers, full)));
+      .child(h_flex().min_w(0).gap(10).items_stretch().children(this.machines(t, computers, full)));
     const potList = v_flex().min_w(0).gap(4).when(full, el => el.child(title("Pots", pots.length))).child(this.pots(t, pots, full));
     const content = wide ? h_flex().min_w(0).gap(14).items_start()
       .child(machines.flex_1()).child(potList.w(700).flex_none())
