@@ -26,10 +26,20 @@ export function bar(t, refresh) {
   const asked = m.lanes.filter(l => l.pots && !l.down).map(l => m.data.machines[l.name]?.fastAt).filter(Boolean);
   const oldest = asked.length ? Math.min(...asked) : null;
   const stale = oldest !== null && now - oldest > STALE;
-  const fresh = m.data.error ? ["Not updated", t.blocked, `The machines could not be asked: ${m.data.error}`]
-    : oldest === null ? ["Asking the machines", t.dim, "The Pots are asked every 30 seconds while the window shows."]
-    : stale ? [`Stale since ${clock(oldest)}`, t.working, `A Pot has not answered since ${clock(oldest)}. Click to ask the machines now.`]
-    : [`Updated ${clock(oldest)}`, t.dim, "The Pots are asked every 30 seconds while the window shows. Click to ask them now."];
+  const discErrors = m.data.discovery?.errors ?? [];
+  const discSkipped = (m.data.discovery?.skipped ?? []).filter(s => s.reason !== "offline on tailnet");
+  const skippedTip = discSkipped.length
+    ? `\nDiscovery skipped: ${discSkipped.map(s => `${s.name} (${s.reason})`).join("; ")}`
+    : "";
+  const errorParts = [
+    m.data.error ? `The machines could not be asked: ${m.data.error}` : null,
+    discErrors.length ? `Pot discovery failed: ${discErrors.join("; ")}` : null,
+  ].filter(Boolean);
+  const fresh = errorParts.length
+    ? [m.data.error ? "Not updated" : "Discovery error", t.blocked, `${errorParts.join("\n")}${skippedTip}\nClick to retry now.`]
+    : oldest === null ? ["Asking the machines", t.dim, `The Pots are asked every 30 seconds while the window shows.${skippedTip}`]
+    : stale ? [`Stale since ${clock(oldest)}`, t.working, `A Pot has not answered since ${clock(oldest)}. Click to ask the machines now.${skippedTip}`]
+    : [`Updated ${clock(oldest)}`, t.dim, `The Pots are asked every 30 seconds while the window shows. Click to ask them now.${skippedTip}`];
 
   return h_flex().size_full().min_w(0).pl(8).pr(10).gap(2).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(SMALL).text_color(t.muted)
     .child(hit(h_flex().id("timeline-toggle").size(22).flex_none().items_center().justify_center().text_color(shown ? t.foreground : t.muted)

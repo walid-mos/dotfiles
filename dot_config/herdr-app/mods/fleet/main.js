@@ -36,7 +36,7 @@ export default class Fleet extends View {
           else if (command === "prev") step(-1);
           else if (command === "view-next") cycleView(1);
           else if (command === "view-prev") cycleView(-1);
-          else if (command === "refresh") this.poller.poll(cx);
+          else if (command === "refresh") this.poller.poll(cx, { force: true });
           else if (stop) await this.stop(stop[1], stop[2], cx);
           else console.log("fleet: unknown command", command);
         } catch (error) {
@@ -87,7 +87,7 @@ export default class Fleet extends View {
             : [header, this.part.render(t, (this.width ?? 0) / settings().zoom, full)]);
       }
       // The bar draws before its copy's poller exists only during Herdr's check of the script.
-      case "bar": return bar(t, cx => this.poller?.poll(cx));
+      case "bar": return bar(t, cx => this.poller?.poll(cx, { force: true }));
       default: return top(t);
     }
   }

@@ -1,17 +1,17 @@
 // What the views share: the snapshot of the Pots (shared "fleet.data"), the poller that refreshes it,
 // what is picked, and the commands the views run.
-import { agents, exec, focused, hc, layout, machines, panes, run, setShared, shared, spaces, terminals, window } from "herdr";
+import { agents, appHome, exec, focused, hc, layout, machines, notify, panes, run, setShared, shared, spaces, terminals, window } from "herdr";
 import * as pots from "./pots.js";
 import { PAST, build, failed, holds, rowId } from "./model.js";
 
-const DATA = "fleet.data", VERSION = 4;
+const DATA = "fleet.data", VERSION = 5;
 // How often each machine is asked: its bots and children, then the slower listings (wakes, routines, context).
-const FAST = 30000, SLOW = 300000, RECHECK = 3600000;
+const FAST = 30000, SLOW = 300000, RECHECK = 3600000, DISCOVER = 60000;
 // How often the poller looks at whether a round is due: a window that shows again is asked about without a long wait.
 const TICK = 5000;
 const WAKES = 70, BATCH = 8;
 
-const empty = () => ({ v: VERSION, self: null, error: null, links: {}, machines: {}, errors: {}, exits: [] });
+const empty = () => ({ v: VERSION, self: null, error: null, discovery: null, links: {}, machines: {}, errors: {}, exits: [] });
 export const data = () => { const value = shared(DATA); return value?.v === VERSION ? value : empty(); };
 const change = edit => { const next = JSON.parse(JSON.stringify(data())); edit(next); setShared(DATA, next); };
 
@@ -43,17 +43,82 @@ export class Poller {
     this.running = new Set();
     this.live = null;
     this.asked = 0;
+    this.discovering = false;
+    this.discoveredAt = 0;
+    this.lastDiscoveryError = null;
     cx.timer.every(TICK, cx => { if (visible() && Date.now() - this.asked >= FAST) this.poll(cx); });
     this.poll(cx);
   }
 
-  poll(cx) {
+  async discover(force = false) {
+    if (this.discovering || (!force && Date.now() - this.discoveredAt < DISCOVER)) return false;
+    this.discovering = true;
+    try {
+      const got = await exec("/usr/bin/python3", [`${appHome()}/mods/fleet/discover-pots.py`], { timeout: 180000 });
+      const stderr = (got.stderr ?? "").trim();
+      if (stderr) console.log("fleet: discover stderr", stderr);
+      if (got.code !== 0) {
+        const detail = stderr.split("\n")[0] || (got.stdout ?? "").trim().split("\n")[0] || "no output";
+        throw new Error(`discover-pots.py exited ${got.code}: ${detail}`);
+      }
+      let res;
+      try {
+        res = JSON.parse(got.stdout);
+      } catch (parseErr) {
+        throw new Error(`discover-pots.py returned invalid JSON: ${parseErr.message}`);
+      }
+      if (!res || typeof res !== "object") throw new Error("discover-pots.py returned non-object JSON");
+      const added = Array.isArray(res.added) ? res.added : [];
+      const removed = Array.isArray(res.removed) ? res.removed : [];
+      const skipped = Array.isArray(res.skipped) ? res.skipped : [];
+      const errors = Array.isArray(res.errors) ? res.errors : [];
+      if (res.busy || added.length || removed.length || skipped.length || errors.length) {
+        console.log("fleet: discover", JSON.stringify({ busy: Boolean(res.busy), added, removed, skipped, errors }));
+      }
+      if (res.busy) return false;
+      const now = Date.now();
+      this.discoveredAt = now;
+      change(next => {
+        next.discovery = { at: now, errors, skipped };
+        for (const name of removed) delete next.machines[name];
+      });
+      if (errors.length) {
+        const joined = errors.join("\n");
+        if (joined !== this.lastDiscoveryError) {
+          this.lastDiscoveryError = joined;
+          notify({ title: "Fleet: Pot discovery failed", body: joined, level: "error" });
+        }
+      } else {
+        this.lastDiscoveryError = null;
+      }
+      if (added.length) notify({ title: "Fleet: Pot discovered", body: `Added ${added.join(", ")}`, level: "info" });
+      if (removed.length) notify({ title: "Fleet: destroyed Pot removed", body: `Removed ${removed.join(", ")}`, level: "info" });
+      return Boolean(added.length || removed.length);
+    } catch (error) {
+      const msg = String(error?.message ?? error);
+      console.log("fleet: discover failed", String(error?.stack ?? error));
+      const now = Date.now();
+      this.discoveredAt = now;
+      change(next => { next.discovery = { at: now, errors: [msg], skipped: [] }; });
+      if (msg !== this.lastDiscoveryError) {
+        this.lastDiscoveryError = msg;
+        notify({ title: "Fleet: Pot discovery failed", body: msg, level: "error" });
+      }
+      return false;
+    } finally {
+      this.discovering = false;
+    }
+  }
+
+  poll(cx, { force = false } = {}) {
     this.asked = Date.now();
     cx.spawn(async () => {
       try {
+        await this.discover(force);
         await this.links();
         const self = data().self;
-        await Promise.all([this.exits(), this.machine(null, self), ...machines().filter(m => m.name).map(m => this.machine(m.name, m.name))]);
+        const remote = [...new Set([...machines().map(m => m.name), ...Object.keys(data().links)])].filter(name => name && name !== self);
+        await Promise.all([this.exits(), this.machine(null, self), ...remote.map(name => this.machine(name, name))]);
         if (data().error) change(next => { next.error = null; });
       } catch (error) {
         console.log("fleet: poll failed", String(error?.stack ?? error));
@@ -165,7 +230,8 @@ export class Poller {
 export function model(now = Date.now()) {
   const d = data();
   const self = d.self ?? "this computer";
-  const names = [self, ...machines().map(m => m.name).filter(Boolean)];
+  const remote = [...new Set([...machines().map(m => m.name), ...Object.keys(d.links)])].filter(name => name && name !== self);
+  const names = [self, ...remote];
   const finished = {};
   for (const k of d.exits) (finished[k.address.includes("/") ? k.address.split("/")[0] : self] ??= []).push(k);
   return { ...build({ now, self, machines: names, links: d.links, spaces: spaces(), agents: agents(), terminals: terminals(), panes: panes(),
