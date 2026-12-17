@@ -55,7 +55,7 @@ export function bar(t, refresh) {
       .tooltip(shown ? "Hide the bottom panel" : "Show Resources and Timeline").on_click(toggleTimeline))
       .child(icon("panel", 14)))
     .when(!shown && Boolean(summary?.machines?.length), el => el.child(hit(h_flex().id("bar-resources").h(22).px(4).gap(6).min_w(0).flex_shrink(1)
-      .items_center().whitespace_nowrap().overflow_hidden().tooltip("Open Resources")
+      .items_center().whitespace_nowrap().overflow_hidden()
       .on_click(() => { setShared("fleet.panel", "Resources"); toggleTimeline(); }))
       .children(summary.machines.map((m, i) => chip(h_flex())
         .child(h_flex().gap(5).items_center()
