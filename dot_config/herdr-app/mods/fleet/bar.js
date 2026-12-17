@@ -27,7 +27,7 @@ export function bar(t, refresh) {
   return h_flex().size_full().min_w(0).pl(8).pr(10).gap(2).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(SMALL).text_color(t.muted)
     .child(hit(h_flex().id("timeline-toggle").size(22).flex_none().items_center().justify_center().text_color(shown ? t.foreground : t.muted)
       .when(shown, el => el.bg(t.selected))
-      .tooltip(shown ? "Hide the bottom panel" : "Show Timeline and Resources").on_click(toggleTimeline))
+      .tooltip(shown ? "Hide the bottom panel" : "Show Resources and Timeline").on_click(toggleTimeline))
       .child(icon("panel", 14)))
     .child(div().flex_1())
     .when(Boolean(m.next), el => el.child(h_flex().id("bar-next").h(22).px(7).gap(6).flex_none().items_center().whitespace_nowrap()

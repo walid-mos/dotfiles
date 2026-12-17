@@ -33,13 +33,14 @@ function historyBins(points) {
 }
 
 function sparkline(t, label, colour, values) {
-  return h_flex().h(20).flex_none().items_center().gap(6)
-    .child(div().w(28).flex_none().text_color(t.dim).child(label))
-    .child(h_flex().h(17).flex_1().min_w(0).gap(1).items_end().border_b(1).border_color(t.border)
-      .tooltip(`${label} · last hour · 0–100%`)
-      .children(values.map(value => div().flex_1().min_w(0).h(Number.isFinite(value) ? Math.max(1, Math.min(16, 16 * value / 100)) : 0)
-        .bg(colour))));
+  return h_flex().h(21).flex_none().min_w(0).gap(1).items_end().border_b(1).border_color(t.border)
+    .tooltip(`${label} · last hour · 0–100%`)
+    .children(values.map(value => div().flex_1().min_w(0).h(Number.isFinite(value) ? Math.max(1, Math.min(20, 20 * value / 100)) : 0)
+      .bg(colour)));
 }
+
+const panel = t => v_flex().min_w(0).border(1).border_color(t.border).rounded(7).overflow_hidden();
+const column = () => v_flex().flex_1().flex_basis(0).min_w(0);
 
 export class Resources {
   constructor(cx, live, active) {
@@ -95,10 +96,10 @@ export class Resources {
     const m = model();
     const cell = (width, content, tip = null) => h_flex().w(width).flex_none().gap(6).items_center().overflow_hidden()
       .when(Boolean(tip), el => el.tooltip(tip)).children(Array.isArray(content) ? content : [content]);
-    const row = () => h_flex().h(22).px(8).gap(8).flex_none().min_w(0).items_center().whitespace_nowrap();
-    return v_flex().min_w(0).text_color(t.muted)
-      .child(row().text_color(t.dim)
-        .child(div().flex_1().min_w(0).truncate().child("Machine"))
+    const row = () => h_flex().h(19).px(10).gap(8).flex_none().min_w(0).items_center().whitespace_nowrap();
+    return panel(t).text_color(t.muted)
+      .child(row().h(26).bg(tint(t.foreground, 0.045)).text_color(t.dim)
+        .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child("Machines"))
         .child(cell(80, "Pot context")).child(cell(72, "Load · 1m")).child(cell(143, "Memory")))
       .children(m.lanes.map(lane => {
         const context = m.data.machines[lane.name]?.context;
@@ -106,7 +107,7 @@ export class Resources {
         const sample = this.samples.get(lane.name);
         const v = lane.down ? null : sample?.value;
         const status = lane.down ? "Unreachable" : sample?.why ? "No reading" : "Reading…";
-        return row().id(`resource-machine-${lane.name}`)
+        return row().id(`resource-machine-${lane.name}`).border_t(1).border_color(t.border)
           .child(div().flex_1().min_w(0).truncate().text_color(t.foreground)
             .tooltip([lane.name, lane.self ? "This computer" : lane.role].filter(Boolean).join(" · ")).child(lane.name))
           .child(cell(80, share === null ? "—" : [meter(t, share), percent(share * 100, 0)], share === null ? null : `${context.used.toLocaleString()} of ${context.window.toLocaleString()} tokens`))
@@ -122,40 +123,47 @@ export class Resources {
     const pressure = host?.pressurePct;
     const status = this.host.state === "failed" ? `No reading · ${this.host.why}`
       : age === null ? "Reading Ops…" : `${age > 30 ? "Stale · " : "Ops · "}${age}s ago`;
-    const stat = (width, label, value, tip = null) => div().w(width).min_w(0).truncate().text_color(t.muted)
-      .when(Boolean(tip), el => el.tooltip(tip)).child(`${label} ${value}`);
-    const line = () => h_flex().h(20).flex_none().items_center().gap(14).whitespace_nowrap().overflow_hidden();
+    const reading = (label, value, tip) => div().min_w(0).truncate().text_color(t.dim)
+      .tooltip(tip ?? `${label} ${value}`).child(`${label} ${value}`);
+    const history = this.history.state === "failed" ? `History unavailable · ${this.history.why}`
+      : this.history.state === "loading" ? "Reading last hour…" : "Last hour";
     const bins = this.history.value ?? [];
-    return v_flex().min_w(0).px(8).text_color(t.foreground)
-      .child(line().h(22)
+    const metric = (name, value, detail, colour, values, pressureText, pressureTip) => column().px(10).py(4)
+      .child(h_flex().h(24).items_center().gap(7).whitespace_nowrap()
+        .child(div().font_medium().flex_none().child(name))
+        .child(div().w(56).flex_none().font_semibold().text_size(16).child(value))
+        .child(div().min_w(0).truncate().text_color(t.dim).tooltip(detail).child(detail)))
+      .child(sparkline(t, name, colour, values))
+      .child(h_flex().h(18).items_center().text_size(LABEL)
+        .child(reading("Pressure", pressureText, pressureTip)));
+    return panel(t).text_color(t.foreground)
+      .child(h_flex().h(26).px(10).gap(8).items_center().bg(tint(t.foreground, 0.045)).whitespace_nowrap()
         .child(div().font_medium().flex_none().child("Proxmox"))
-        .child(div().flex_1().min_w(0).truncate().text_color(this.host.state === "failed" || age > 30 ? t.blocked : t.dim).tooltip(status).child(status)))
-      .child(line()
-        .child(stat(74, "CPU", percent(host?.cpuPct)))
-        .child(stat(210, "RAM", host ? `${gib(host.ramBytes)} / ${gib(host.ramLimitBytes)} · ${percent(ratio(host.ramBytes, host.ramLimitBytes))}` : "—")))
-      .child(line()
-        .child(stat(177, "RAM pressure", `${percent(pressure?.["memory.some"], 2)} / ${percent(pressure?.["memory.full"], 2)}`, "Time some / all tasks were stalled waiting for memory"))
-        .child(stat(121, "CPU pressure", percent(pressure?.["cpu.some"], 2), "Time at least one task was waiting for CPU"))
-        .child(stat(109, "I/O pressure", percent(pressure?.["io.some"], 2), "Time at least one task was waiting for I/O")))
-      .child(line().child(stat(93, "Swap", gib(host?.swapBytes), `Capacity ${gib(host?.swapLimitBytes)}`))
-        .child(stat(90, "I/O wait", percent(host?.ioWaitPct)))
-        .child(stat(68, "Load", Number.isFinite(host?.loadAvg1) ? host.loadAvg1.toFixed(2) : "—"))
-        .child(stat(106, "CPU temp", Number.isFinite(host?.cpuTempC) ? `${host.cpuTempC.toFixed(0)} °C` : "—")))
-      .child(line().h(16).text_size(LABEL).text_color(this.history.state === "failed" ? t.blocked : t.dim)
-        .child(div().min_w(0).truncate().child(this.history.state === "failed" ? `History unavailable · ${this.history.why}`
-          : this.history.state === "loading" ? "Reading last hour…" : "Last hour · 0–100%")))
-      .child(sparkline(t, "CPU", t.ansi4, bins.map(point => point?.cpuPct)))
-      .child(sparkline(t, "RAM", t.accent, bins.map(point => ratio(point?.ramBytes, point?.ramLimitBytes))));
+        .child(div().flex_1().min_w(0).truncate().text_color(this.host.state === "failed" || age > 30 ? t.blocked : t.dim).tooltip(status).child(status))
+        .child(div().max_w("45%").truncate().text_color(this.history.state === "failed" ? t.blocked : t.dim).tooltip(history).child(history)))
+      .child(h_flex().min_w(0).items_start()
+        .child(metric("CPU", percent(host?.cpuPct), Number.isFinite(host?.cores) ? `${host.cores} cores` : "", t.ansi4,
+          bins.map(point => point?.cpuPct), percent(pressure?.["cpu.some"], 2), "Time at least one task was waiting for CPU"))
+        .child(div().w(1).h(71).flex_none().bg(t.border))
+        .child(metric("RAM", percent(ratio(host?.ramBytes, host?.ramLimitBytes)), host ? `${gib(host.ramBytes)} / ${gib(host.ramLimitBytes)}` : "", t.accent,
+          bins.map(point => ratio(point?.ramBytes, point?.ramLimitBytes)), `${percent(pressure?.["memory.some"], 2)} / ${percent(pressure?.["memory.full"], 2)}`,
+          "Time some / all tasks were stalled waiting for memory")))
+      .child(h_flex().h(24).px(10).gap(12).items_center().border_t(1).border_color(t.border).whitespace_nowrap().text_size(LABEL)
+        .child(reading("Swap", gib(host?.swapBytes), `Capacity ${gib(host?.swapLimitBytes)}`))
+        .child(reading("Load", Number.isFinite(host?.loadAvg1) ? host.loadAvg1.toFixed(2) : "—"))
+        .child(reading("CPU temp", Number.isFinite(host?.cpuTempC) ? `${host.cpuTempC.toFixed(0)} °C` : "—"))
+        .child(reading("I/O wait", percent(host?.ioWaitPct)))
+        .child(reading("I/O pressure", percent(pressure?.["io.some"], 2), "Time at least one task was waiting for I/O")));
   }
 
   render(t, wide) {
-    const fixed = view => view.flex_1().min_w(0).flex_basis(0);
-    const content = wide ? h_flex().min_w(0).gap(8).flex_none().items_start()
-      .child(this.machines(t).w(440).flex_none())
-      .child(div().w(1).h(138).flex_none().bg(tint(t.foreground, 0.12)))
-      .child(fixed(this.proxmox(t)))
-      : v_flex().min_w(0).flex_none().gap(6).child(this.proxmox(t)).child(this.machines(t));
-    return v_flex().id("fleet-resources").flex_1().min_h(0).min_w(0).px(6).text_size(SMALL)
+    const proxmox = this.proxmox(t);
+    const machines = this.machines(t);
+    const content = wide ? h_flex().min_w(0).gap(10).flex_none().items_start()
+      .child(column().child(proxmox))
+      .child(machines.w("38%").min_w(420).max_w(620).flex_none())
+      : v_flex().min_w(0).flex_none().gap(8).child(proxmox).child(machines);
+    return v_flex().id("fleet-resources").flex_1().min_h(0).min_w(0).px(8).pb(6).text_size(SMALL)
       .overflow_y_scrollbar().mode("hover").child(content);
   }
 }

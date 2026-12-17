@@ -13,7 +13,7 @@ import { Detail, head } from "./stage.js";
 import { Poller, cycleView, data, step, toggleTimeline } from "./store.js";
 import { panelHeader, timeline } from "./timeline.js";
 
-const panelTab = () => shared("fleet.panel") === "Resources" ? "Resources" : "Timeline";
+const panelTab = () => shared("fleet.panel") === "Timeline" ? "Timeline" : "Resources";
 
 export default class Fleet extends View {
   init(_props, cx) {
@@ -80,7 +80,7 @@ export default class Fleet extends View {
         return v_flex().id("fleet-timeline").size_full().min_h(0).min_w(0).bg(t.chrome).border_t(1).border_color(t.border)
           .on_size_change((size, cx) => { if (size.width !== this.width) { this.width = size.width; cx.notify(); } })
           .children(tab === "Timeline" ? [timeline(t, this.width ?? null, header)]
-            : [header, this.part.render(t, (this.width ?? 0) / settings().zoom >= 900)]);
+            : [header, this.part.render(t, (this.width ?? 0) / settings().zoom >= 970)]);
       }
       // The bar draws before its copy's poller exists only during Herdr's check of the script.
       case "bar": return bar(t, cx => this.poller?.poll(cx));

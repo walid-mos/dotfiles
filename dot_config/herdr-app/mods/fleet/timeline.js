@@ -78,7 +78,7 @@ export function panelHeader(t, tab, select) {
   return h_flex().h(30).flex_none().pl(8).gap(8).items_center().text_size(LABEL)
     .child(h_flex().id("timeline-hide").size(22).flex_none().items_center().justify_center().rounded(5).cursor_pointer().text_color(t.muted)
       .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip("Hide the bottom panel").on_click(toggleTimeline).child(icon("chevron-down", 14)))
-    .child(h_flex().gap(2).flex_none().child(button("Timeline")).child(button("Resources")));
+    .child(h_flex().gap(2).flex_none().child(button("Resources")).child(button("Timeline")));
 }
 
 /** `width`: the block's width in window pixels, or null before it was first laid out. */
