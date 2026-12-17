@@ -211,13 +211,21 @@ export class Poller {
     }
   }
 
-  // Read each failed wake's trace once per classifier version.
+  // An unresolved ChatGPT cut can gain a successful retry after its trace was first read.
   async classify(on, key) {
-    for (let round = 0; round < 4; round++) {
-      const known = data().errors;
-      const ids = (data().machines[key]?.wakes ?? []).filter(w => w.error && known[w.id]?.version !== TRACE_ERROR_VERSION && /^[0-9a-f]{12}$/.test(w.id)).map(w => w.id).slice(-BATCH);
-      if (!ids.length) return;
-      const result = await exec("bash", ["-lc", errorsScript(ids)], { on, timeout: 120000 });
+    const known = data().errors;
+    const ids = (data().machines[key]?.wakes ?? [])
+      .filter(w => w.error && /^[0-9a-f]{12}$/.test(w.id))
+      .filter(w => {
+        const summary = known[w.id];
+        return summary?.version !== TRACE_ERROR_VERSION ||
+          (summary.serious && summary.text.startsWith("ChatGPT: connection lost mid-reply"));
+      })
+      .map(w => w.id)
+      .slice(-4 * BATCH);
+    for (let end = ids.length; end > 0; end -= BATCH) {
+      const batch = ids.slice(Math.max(0, end - BATCH), end);
+      const result = await exec("bash", ["-lc", errorsScript(batch)], { on, timeout: 120000 });
       const got = parts(result.stdout).errors ?? [];
       if (!got.length) throw new Error(`pots trace gave no answer (exit ${result.code})`);
       change(next => {
