@@ -26,25 +26,39 @@ export function top(t) {
       .child(icon("plus", 14)));
 }
 
-// The switch: each view with what needs the person there (a count, or a warning when a Pot cannot work) and what runs.
-// Each tab is as wide as its name and the tabs wrap onto a new line, so a name is never cut however many Pots there
-// are; a Pot's tab drops the "pot-" every Pot's name starts with, and its tooltip keeps the whole name.
+// The switch: the agents on a wide tile of their own, then a tile per Pot. A tile says how its view is: a dot in the
+// colour of its most urgent state (a breathing red for needs you, amber for working), what needs the person (a warning
+// when a Pot cannot work, a count) and how many work, in solid badges. The shown view is filled with the accent.
+// The Pot tiles are as wide as their names and wrap onto a new line, so a name is never cut however many Pots there
+// are; a Pot's tile drops the "pot-" every Pot's name starts with, and its tooltip keeps the whole name.
 function views(t, m) {
-  return h_flex().flex_none().flex_wrap().mx(2).mb(8).p(2).gap(2).rounded(8).bg(tint(t.foreground, 0.05))
-    .children(m.tabs.map(tab => {
-      const on = tab.key === m.view;
-      const short = tab.pot ? tab.label.replace(/^pot-/, "") : tab.label;
-      return h_flex().id(`view-${tab.key}`).flex_none().flex_grow(1).h(26).px(8).gap(5).items_center().justify_center().rounded(6).cursor_pointer()
-        .text_size(SMALL).text_color(on ? t.foreground : t.muted).tooltip(tab.pot ? `${tab.label}${tab.tip ? ` · ${tab.tip}` : ""}` : tab.tip)
-        .when(on, el => el.bg(t.surface).shadow_sm().font_medium())
-        .when(!on, el => el.hover(s => s.text_color(t.foreground)))
-        .on_click(() => setView(tab.key))
-        .child(div().whitespace_nowrap().child(short))
-        .when(tab.alarm, el => el.child(icon("alert", 12).text_color(t.blocked)))
-        .when(tab.needs > 0, el => el.child(count(t, tab.needs, t.blocked)))
-        .when(tab.working > 0, el => el.child(h_flex().gap(3).flex_none().items_center().text_color(t.working).child(spinner(t, 11))
-          .when(!tab.needs, x => x.child(div().text_size(MICRO).font_semibold().child(String(tab.working))))));
-    }));
+  const badge = (color, ink, lead, n) => h_flex().h(17).min_w(17).px(5).gap(3).flex_none().items_center().justify_center().rounded_full()
+    .bg(color).text_color(ink).text_size(MICRO).font_bold().when(Boolean(lead), el => el.child(lead)).child(String(n));
+  const tile = (tab, hero) => {
+    const on = tab.key === m.view;
+    const ink = on ? t.accent_foreground : t.surface;
+    const tone = tab.alarm || tab.needs > 0 ? t.blocked : tab.working > 0 ? t.working : null;
+    const short = tab.pot ? tab.label.replace(/^pot-/, "") : tab.label;
+    return h_flex().id(`view-${tab.key}`).flex_none().flex_grow(1).h(hero ? 36 : 30).px(hero ? 12 : 9).gap(hero ? 8 : 6).items_center()
+      .rounded(hero ? 10 : 8).border(1).cursor_pointer().whitespace_nowrap()
+      .tooltip(tab.pot ? `${tab.label}${tab.tip ? ` · ${tab.tip}` : ""}` : tab.tip)
+      .when(on, el => el.bg(t.accent).border_color(t.accent).text_color(t.accent_foreground).shadow_md())
+      .when(!on, el => el.bg(t.surface).border_color(tone ? tint(tone, 0.45) : t.border).text_color(t.foreground)
+        .hover(s => s.border_color(t.accent).bg(tint(t.accent, 0.08))))
+      .on_click(() => setView(tab.key))
+      .child(hero
+        ? icon("bot", 16).text_color(on ? t.accent_foreground : t.accent)
+        : div().size(7).flex_none().rounded_full().bg(on ? t.accent_foreground : tone ?? tint(t.dim, 0.6))
+          .when(tone === t.blocked, el => el.loop("opacity", { from: 0.35, to: 1, period: 1600 })))
+      .child(div().flex_1().text_size(hero ? TEXT + 1 : SMALL).font_weight(on || hero ? 650 : 500).child(short))
+      .when(tab.alarm, el => el.child(icon("alert", 13).text_color(on ? t.accent_foreground : t.blocked)))
+      .when(tab.needs > 0, el => el.child(badge(t.blocked, t.surface, null, tab.needs)))
+      .when(tab.working > 0, el => el.child(badge(on ? t.accent_foreground : t.working, on ? t.accent : ink,
+        spinner(t, 10).text_color(on ? t.accent : ink), tab.working)));
+  };
+  return v_flex().flex_none().mx(2).mb(10).gap(5)
+    .children(m.tabs.filter(tab => !tab.pot).map(tab => tile(tab, true)))
+    .child(h_flex().flex_wrap().gap(5).children(m.tabs.filter(tab => tab.pot).map(tab => tile(tab, false))));
 }
 
 const STATE = { working: "working", blocked: "blocked", error: "blocked" };
