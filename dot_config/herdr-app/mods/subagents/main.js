@@ -35,8 +35,9 @@ function dockChildren(tab) {
     if (terminal.state !== "live" || attached.has(terminal.address) || !terminal.parent) return false;
     const visited = new Set([terminal.address]);
     let parent = byAddress.get(terminal.parent);
+    // The first ancestor shown in a pane owns it: a sub-agent's own sub-agents belong to the same dock.
     while (parent && !visited.has(parent.address)) {
-      if (parent.state === "live") return owners.has(parent.address);
+      if (attached.has(parent.address)) return owners.has(parent.address);
       visited.add(parent.address);
       parent = byAddress.get(parent.parent);
     }
