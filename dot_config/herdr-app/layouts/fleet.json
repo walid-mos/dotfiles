@@ -129,10 +129,10 @@
       "id": "timeline",
       "type": "block",
       "size": {
-        "px": 178
+        "px": 330
       },
-      "min": 120,
-      "max": 320,
+      "min": 160,
+      "max": 520,
       "content": {
         "mod": "fleet",
         "props": {
