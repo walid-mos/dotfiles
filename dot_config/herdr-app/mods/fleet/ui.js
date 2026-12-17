@@ -18,7 +18,7 @@ export const control = el => el.cursor_pointer().on_mouse_down("left", (_e, cx) 
 
 /**
  * The state of a row, on its right: a ring that turns (working), a dot that breathes (needs you), a triangle (error), a check
- * (finished), a cross (exited with an error), a small dot (a program running), a dashed ring (unknown); nothing for
+ * (finished), a small dot (a program running), a dashed ring (unknown); nothing for
  * what is quiet, which its section already says.
  */
 export function mark(t, s) {
@@ -28,7 +28,6 @@ export function mark(t, s) {
     case "blocked": return slot.child(div().size(8).rounded_full().bg(t.blocked).loop("opacity", { from: 0.35, to: 1, period: 1600 }));
     case "error": return slot.child(icon("alert", 13).text_color(t.blocked));
     case "done": return slot.child(icon("check", 13).text_color(t.done));
-    case "exit": return slot.child(icon("x", 11).text_color(t.blocked));
     case "run": return slot.child(div().size(6).rounded_full().bg(t.ansi4));
     case "off": return slot.child(div().size(8).rounded_full().border(1.5).border_dashed().border_color(t.dim));
     case "none": return div().w(0);
@@ -90,13 +89,11 @@ export function row(t, r, { current = false, onClick = null, onHover = null, act
     .child(div().w(11).flex_none().when(r.shut || peek, el =>
       el.child(icon(r.shut ? "chevron-right" : "chevron-down", 11).text_color(t.dim))));
   // Under the title of what started it, one step further for each level; one that needs the person is not dimmed.
-  if (r.kind === "worker" || (r.kind === "folder" && !r.icon)) return base(22, 6).pl(33 + ((r.d ?? 1) - 1) * 14).pr(8).gap(6).text_size(LABEL)
+  if (r.kind === "worker") return base(22, 6).pl(33 + ((r.d ?? 1) - 1) * 14).pr(8).gap(6).text_size(LABEL)
     .text_color(r.s === "blocked" ? t.foreground : t.dim)
-    .child(r.kind === "folder" ? icon(r.shut ? "chevron-right" : "chevron-down", 11).text_color(t.dim) : identity(t, r, 12))
+    .child(identity(t, r, 12))
     .child(div().min_w(0).truncate().child(r.t))
-    .child(mark(t, r.s))
-    .child(div().flex_1())
-    .when(Boolean(r.meta), el => el.child(div().flex_none().text_color(r.exited ? t.blocked : t.dim).child(r.meta)));
+    .child(mark(t, r.s));
   const quiet = !current && (r.quiet || r.kind === "terminal" || r.kind === "machine" || r.s === "idle" || r.s === "off");
   return base(30, 7).px(8).gap(7)
     .when(Boolean(r.indent), el => el.pl(26))

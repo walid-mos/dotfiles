@@ -142,38 +142,19 @@ export function build(input) {
   // A machine nobody has asked about yet counts as reachable: only a refused connection says otherwise.
   const reachable = name => name === self || !links[name] || links[name].state === "connected";
 
-  // Families: what each terminal started, live or exited with an error since the timeline's start.
+  // Families: what each terminal started and still runs. One that exited is left out: the agent that started it
+  // can say what became of it.
   const families = new Map();
   const adopt = k => { if (!families.has(k.parent)) families.set(k.parent, []); families.get(k.parent).push(k); };
   for (const k of terminals) if (k.parent && k.state === "live") adopt(k);
-  for (const [name, list] of Object.entries(finished)) for (const k of list) {
-    if (k.parent) adopt({ ...k, parent: name === self || k.parent.includes("/") ? k.parent : `${name}/${k.parent}` });
-  }
   const pick = k => paneOf.has(k.address) ? { type: "pane", pane: paneOf.get(k.address).pane, terminal: k.address } : { type: "peek", terminal: k.address };
-  const helperRow = k => {
-    const exited = k.state !== "live";
-    return {
-      id: `t:${k.address}`, machine: machineOf(k.address, self), kind: "worker", program: k.program ?? null,
-      s: exited ? "exit" : k.status === "working" ? "working" : k.status === "blocked" || k.status === "error" ? "blocked" : "run",
-      t: k.name || k.template || k.program?.name || bare(k.address), sub: "", meta: exited ? `exit ${k.exit_code}` : "",
-      tip: exited ? `${k.address} exited with ${k.exit_code} at ${clock(k.finished_ms)}` : k.address, exited, pick: exited ? null : pick(k),
-    };
-  };
-  // What a terminal started: the live ones, then the ones that exited with an error, folded in one line.
-  const helperNodes = address => {
-    const kids = families.get(address) ?? [];
-    const nodes = kids.filter(k => k.state === "live").map(k => ({ row: helperRow(k), kids: helperNodes(k.address) }));
-    const gone = kids.filter(k => k.state !== "live");
-    if (gone.length) {
-      const fold = `x:${address}`;
-      nodes.push({
-        row: { id: fold, kind: "folder", fold, shut: true, machine: machineOf(address, self), s: "none", t: `${plural(gone.length, "terminal")} exited`, sub: "", meta: "",
-          tip: gone.map(k => `${k.name || bare(k.address)}: exit ${k.exit_code} at ${clock(k.finished_ms)}`).join("\n"), pick: null },
-        kids: gone.map(k => ({ row: { ...helperRow(k), in: fold } })),
-      });
-    }
-    return nodes;
-  };
+  const helperRow = k => ({
+    id: `t:${k.address}`, machine: machineOf(k.address, self), kind: "worker", program: k.program ?? null,
+    s: k.status === "working" ? "working" : k.status === "blocked" || k.status === "error" ? "blocked" : "run",
+    t: k.name || k.template || k.program?.name || bare(k.address), sub: "", meta: "", tip: k.address, pick: pick(k),
+  });
+  // What a terminal started and still runs.
+  const helperNodes = address => (families.get(address) ?? []).map(k => ({ row: helperRow(k), kids: helperNodes(k.address) }));
   const helpers = address => nest(helperNodes(address));
   const nested = new Set();
   const mark = address => { for (const k of families.get(address) ?? []) { nested.add(k.address); mark(k.address); } };
@@ -199,7 +180,7 @@ export function build(input) {
     if (nested.has(a.address)) continue;
     const machine = machineOf(a.address, self);
     const kids = helpers(a.address);
-    const state = kids.filter(k => k.kind === "worker" && !k.exited).reduce((top, k) => urgent(top, k.s === "run" ? "idle" : k.s), a.status);
+    const state = kids.filter(k => k.kind === "worker").reduce((top, k) => urgent(top, k.s === "run" ? "idle" : k.s), a.status);
     const pane = paneById.get(a.pane);
     const folder = project(pane?.cwd);
     const app = a.program?.name ?? a.app ?? "Agent";
@@ -429,7 +410,7 @@ export function build(input) {
     { id: `m:${name}`, machine: name, s: "off", kind: "machine", t: name, sub: "", meta: links[name]?.since_ms ? `since ${stamp(links[name].since_ms, now)}` : "",
       tip: links[name]?.why ?? "no connection", pick: null },
     ...byTab(entries).flat().map(r => ({ ...r,
-      indent: true, sub: r.project ?? "", s: r.exited ? r.s : "off", meta: r.exited ? r.meta : "",
+      indent: true, sub: r.project ?? "", s: "off", meta: "",
       tip: `Last known · ${r.tip}`, pick: null,
     })),
   ]);
