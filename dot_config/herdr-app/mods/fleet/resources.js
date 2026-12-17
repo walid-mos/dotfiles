@@ -17,6 +17,36 @@ const GAP = 120;
 // Chart heights: a full card's, a compact card's, a Pot row's.
 const CHART = 36, SHORT = 26, MINI = 18;
 
+// The panel lays itself out from its width (at zoom 1) so that nothing overflows: the Pots' table takes the widest of
+// its sizes that leaves each machine card room, beside the cards, or goes under them when no size does; each card then
+// drops its figures as it narrows, leaving them in its lines' tooltips.
+const GAP_CARD = 10, GAP_SIDE = 14, PAD = 20;
+// Per size: the table's width and its columns (name's minimum, context, its bar, CPU, RAM, mini chart, gap), whether the
+// context shows its tokens and the RAM its GiB. Each width is the sum of its columns, its gaps and its padding.
+const POTS = {
+  wide: { width: 700, name: 120, context: 170, bar: 76, tokens: true, cpu: 128, ram: 212, chart: 76, gib: true, gap: 12 },
+  medium: { width: 560, name: 110, context: 150, bar: 56, tokens: true, cpu: 110, ram: 110, chart: 60, gib: false, gap: 10 },
+  narrow: { width: 330, name: 90, context: 64, bar: 64, tokens: false, cpu: 44, ram: 44, chart: 0, gib: false, gap: 10 },
+};
+// The narrowest card each Pots size accepts beside the cards.
+const CARD_BESIDE = { wide: 280, medium: 250, narrow: 210 };
+
+/** Where the Pots go and how wide each machine card is, for a panel `width` wide with `cards` cards. */
+function layoutOf(width, cards, pots) {
+  const room = Math.max(0, width - PAD);
+  const card = avail => (avail - (cards - 1) * GAP_CARD) / cards;
+  if (!pots) return { side: false, pots: "narrow", card: card(room) };
+  for (const size of ["wide", "medium", "narrow"]) {
+    const each = card(room - POTS[size].width - GAP_SIDE);
+    if (each >= CARD_BESIDE[size]) return { side: true, pots: size, card: each };
+  }
+  const under = room >= POTS.wide.width ? "wide" : room >= POTS.medium.width ? "medium" : "narrow";
+  return { side: false, pots: under, card: card(room) };
+}
+
+/** What a card `width` wide shows on its lines: the detail (cores, GiB, pressure) and the hour's average and peak. */
+const fitOf = width => ({ detail: width >= 340, hour: width >= 230 });
+
 const finite = Number.isFinite;
 const pct = v => !finite(v) ? "—" : `${v < 10 ? v.toFixed(1) : v.toFixed(0)}%`;
 const gib = mib => finite(mib) ? (mib / 1024).toFixed(1) : "—";
@@ -178,17 +208,19 @@ export class Resources {
   }
 
   /** One metric of a machine: its name, value, detail, hour average and peak, and its chart. */
-  metric(t, id, label, colour, value, detail, hour, bins, field, full) {
+  /** `fit`: what the card's width holds, from `fitOf`; what it drops stays in the line's tooltip. */
+  metric(t, id, label, colour, value, detail, hour, bins, field, full, fit) {
     const s = hour?.[field];
+    const hourText = s ? `avg ${pct(s.avg)} · peak ${pct(s.peak)}` : "";
+    const tip = [detail, s ? `last hour: average ${pct(s.avg)}, highest minute ${pct(s.peak)}` : null].filter(Boolean).join(" · ");
     return v_flex().min_w(0).gap(full ? 3 : 2)
-      .child(h_flex().h(20).min_w(0).gap(7).items_center().whitespace_nowrap()
+      .child(h_flex().id(`${id}-line`).h(20).min_w(0).gap(7).items_center().whitespace_nowrap().overflow_hidden()
+        .when(Boolean(tip), el => el.tooltip(tip))
         .child(swatch(colour))
         .child(div().w(30).flex_none().text_color(t.muted).child(label))
         .child(div().w(50).flex_none().text_size(15).font_semibold().child(pct(value)))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(detail))
-        .child(div().flex_none().text_size(LABEL).text_color(t.dim)
-          .tooltip(`Over the last hour: average ${pct(s?.avg)}, highest minute ${pct(s?.peak)}`)
-          .child(s ? `avg ${pct(s.avg)} · peak ${pct(s.peak)}` : "")))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(fit.detail ? detail : ""))
+        .when(fit.hour, el => el.child(div().flex_none().text_size(LABEL).text_color(t.dim).child(hourText))))
       .child(full ? chart(t, id, bins, field, colour, CHART, true) : chart(t, id, bins, field, colour, SHORT, true, false));
   }
 
@@ -197,7 +229,7 @@ export class Resources {
    * `full`: the hour's time axis and every figure under the charts; compact keeps the charts, with the figures that
    * matter most (`brief`: [cpu, memory] text added to each detail) in place of the rows under them.
    */
-  card(t, full, { key, glyph, name, sub, cpuDetail, memDetail, mem, footer, brief, down, onClick }) {
+  card(t, full, fit, { key, glyph, name, sub, cpuDetail, memDetail, mem, footer, brief, down, onClick }) {
     const entry = this.series.get(key);
     const end = entry?.end ?? Date.now() / 1000;
     const points = entry?.points ?? [];
@@ -212,16 +244,16 @@ export class Resources {
     const v = down ? null : entry?.latest;
     const extra = !full && v && brief ? brief(v) : [null, null];
     const detail = (text, more) => [text, more].filter(Boolean).join(" · ");
-    return v_flex().id(`resource-${key}`).flex_1().flex_basis(0).min_w(0).p(full ? 10 : 8).gap(full ? 6 : 4).rounded(8).border(1).border_color(t.border)
+    return v_flex().id(`resource-${key}`).flex_1().flex_basis(0).min_w(0).overflow_hidden().p(full ? 10 : 8).gap(full ? 6 : 4).rounded(8).border(1).border_color(t.border)
       .bg(tint(t.foreground, 0.025)).when(Boolean(down), el => el.opacity(0.55))
       .when(Boolean(onClick), el => el.hover(s => s.border_color(tint(t.foreground, 0.3))).on_click(onClick))
-      .child(h_flex().h(22).min_w(0).gap(7).items_center().whitespace_nowrap()
-        .child(icon(glyph, 14).text_color(t.muted))
-        .child(div().flex_none().text_size(TEXT).font_medium().child(name))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(sub))
-        .child(div().flex_none().max_w(220).truncate().text_size(LABEL).text_color(status[1]).when(Boolean(status[2]), el => el.tooltip(status[2])).child(status[0])))
-      .child(this.metric(t, `${key}-cpu`, "CPU", t.ansi4, v ? v.cpu ?? v.cpuPct : null, v ? detail(cpuDetail(v), extra[0]) : "", entry?.hour, bins, "cpu", full))
-      .child(this.metric(t, `${key}-mem`, "RAM", t.accent, v ? mem(v) : null, v ? detail(memDetail(v), extra[1]) : "", entry?.hour, bins, "mem", full))
+      .child(h_flex().h(22).min_w(0).gap(7).items_center().whitespace_nowrap().overflow_hidden()
+        .child(icon(glyph, 14).flex_none().text_color(t.muted))
+        .child(div().flex_shrink(1).min_w(40).truncate().text_size(TEXT).font_medium().child(name))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(fit.detail ? sub : ""))
+        .child(div().flex_shrink_0().max_w(fit.detail ? 220 : 90).truncate().text_size(LABEL).text_color(status[1]).when(Boolean(status[2]), el => el.tooltip(status[2])).child(status[0])))
+      .child(this.metric(t, `${key}-cpu`, "CPU", t.ansi4, v ? v.cpu ?? v.cpuPct : null, v ? detail(cpuDetail(v), extra[0]) : "", entry?.hour, bins, "cpu", full, fit))
+      .child(this.metric(t, `${key}-mem`, "RAM", t.accent, v ? mem(v) : null, v ? detail(memDetail(v), extra[1]) : "", entry?.hour, bins, "mem", full, fit))
       .when(full, el => el.child(h_flex().h(14).min_w(0).pr(34).justify_between().text_size(MICRO).text_color(t.dim)
         .child(clock((end - HOUR) * 1000)).child(clock((end - HOUR / 2) * 1000)).child("now")))
       .children(!full ? [] : footer(v).map(stats => h_flex().h(18).min_w(0).gap(14).items_center().overflow_hidden().whitespace_nowrap().text_size(LABEL)
@@ -229,8 +261,8 @@ export class Resources {
           .child(div().text_color(t.dim).child(label)).child(div().text_color(warn ? t.working : t.muted).child(value))))));
   }
 
-  machines(t, lanes, full) {
-    const proxmox = this.card(t, full, {
+  machines(t, lanes, full, fit) {
+    const proxmox = this.card(t, full, fit, {
       key: "pve", glyph: "server", name: "Proxmox", sub: `pve · from Ops${finite(this.series.get("pve")?.latest?.uptimeSec) ? ` · up ${uptime(this.series.get("pve").latest.uptimeSec)}` : ""}`,
       cpuDetail: v => `${v.cores} cores`, mem: v => ratio(v.ramBytes, v.ramLimitBytes),
       memDetail: v => `${gib(v.ramBytes / 1048576)} / ${gib(v.ramLimitBytes / 1048576)} GiB`,
@@ -248,7 +280,7 @@ export class Resources {
         ];
       },
     });
-    const computer = lane => this.card(t, full, {
+    const computer = lane => this.card(t, full, fit, {
       key: lane.name, glyph: "terminal", name: lane.name,
       sub: [lane.self ? "this computer" : lane.role, finite(this.series.get(lane.name)?.latest?.uptime) ? `up ${uptime(this.series.get(lane.name).latest.uptime)}` : null].filter(Boolean).join(" · "),
       down: lane.down ? (lane.down.since ? `unreachable since ${clock(lane.down.since)}` : "unreachable") : null,
@@ -263,18 +295,21 @@ export class Resources {
     return [proxmox, ...lanes.map(computer)];
   }
 
-  pots(t, lanes, full) {
+  /** `size`: a key of POTS, the table's columns for the width it gets. */
+  pots(t, lanes, full, size) {
     const m = model();
-    const head = (width, text) => div().w(width).flex_none().child(text);
-    const row = () => h_flex().h(full ? 32 : 26).px(10).gap(12).min_w(0).items_center().whitespace_nowrap();
+    const cols = POTS[size];
+    const head = (width, text) => div().w(width).flex_none().truncate().child(text);
+    const row = () => h_flex().h(full ? 32 : 26).px(10).gap(cols.gap).min_w(0).items_center().whitespace_nowrap().overflow_hidden();
     const mini = (id, width, bins, field, colour, value, text, tip) => h_flex().w(width).flex_none().gap(8).items_center().id(id).when(Boolean(tip), el => el.tooltip(tip))
-      .child(div().w(76).flex_none().child(chart(t, id, bins, field, colour, MINI, false)))
+      .when(cols.chart > 0, el => el.child(div().w(cols.chart).flex_none().child(chart(t, id, bins, field, colour, MINI, false))))
       .child(div().w(36).flex_none().font_medium().text_color(t.foreground).child(pct(value)))
-      .when(Boolean(text), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(text)));
+      .when(Boolean(text) && cols.gib, el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(text)));
     return v_flex().min_w(0).rounded(8).border(1).border_color(t.border).overflow_hidden().bg(tint(t.foreground, 0.025))
       .child(row().h(26).text_size(LABEL).text_color(t.dim).bg(tint(t.foreground, 0.035))
-        .child(div().flex_1().min_w(120).child("Pot"))
-        .child(head(170, "Context")).child(head(128, "CPU · 1 h")).child(head(212, "RAM in the VM · 1 h")))
+        .child(div().flex_1().min_w(cols.name).child("Pot"))
+        .child(head(cols.context, "Context")).child(head(cols.cpu, cols.chart ? "CPU · 1 h" : "CPU"))
+        .child(head(cols.ram, cols.gib ? "RAM in the VM · 1 h" : cols.chart ? "RAM (VM) · 1 h" : "RAM")))
       .children(lanes.map(lane => {
         const entry = this.series.get(lane.name);
         const v = lane.down ? null : entry?.latest;
@@ -286,36 +321,39 @@ export class Resources {
         const memTip = v ? `${v.used} of ${v.total} MiB used inside the VM (MemTotal − MemAvailable) · swap ${gib(v.swapUsed)} / ${gib(v.swapTotal)} GiB${v.pressure ? ` · memory pressure ${pct(v.pressure.memory)}` : ""}` : entry?.why ?? null;
         return row().id(`resource-pot-${lane.name}`).border_t(1).border_color(t.border).hover(s => s.bg(t.hover))
           .when(Boolean(lane.down), el => el.opacity(0.55)).on_click(() => setView(lane.name))
-          .child(h_flex().id(`pot-name-${lane.name}`).flex_1().min_w(120).gap(7).items_center()
+          .child(h_flex().id(`pot-name-${lane.name}`).flex_1().min_w(cols.name).gap(7).items_center()
             .tooltip([lane.name, lane.role, entry?.why].filter(Boolean).join(" · "))
             .child(icon("bot", 14).flex_none().text_color(t.accent))
             .child(div().min_w(0).truncate().font_medium().child(lane.name))
             .when(Boolean(lane.down || entry?.why), el => el.child(div().flex_none().text_color(t.blocked)
               .child(lane.down ? "unreachable" : "no reading"))))
-          .child(h_flex().id(`context-${lane.name}`).w(170).flex_none().gap(8).items_center()
+          .child(h_flex().id(`context-${lane.name}`).w(cols.context).flex_none().gap(8).items_center()
             .when(share !== null, el => el.tooltip(`${context.used.toLocaleString()} of ${context.window.toLocaleString()} tokens${compact ? `, compacts at ${tokens(context.compactAt)} (${Math.round(compact * 100)}%)` : ""}`))
-            .child(div().relative().w(76).h(6).flex_none().rounded(3).bg(tint(t.foreground, 0.12))
+            .child(div().relative().w(cols.bar).h(6).flex_none().rounded(3).bg(tint(t.foreground, 0.12))
               .when(share !== null, el => el.child(div().absolute().left(0).top(0).bottom(0).w(`${Math.min(100, share * 100).toFixed(1)}%`).rounded(3).bg(near ? t.working : t.ansi4)))
               .when(compact !== null, el => el.child(div().absolute().left(`${(compact * 100).toFixed(1)}%`).top(-2).bottom(-2).w(1.5).bg(t.foreground))))
-            .child(div().text_color(share === null ? t.dim : t.foreground).child(share === null ? "—" : `${tokens(context.used)} / ${tokens(context.window)}`)))
-          .child(mini(`${lane.name}-cpu`, 128, bins, "cpu", t.ansi4, v?.cpu, "",
+            .when(cols.tokens, el => el.child(div().min_w(0).truncate().text_color(share === null ? t.dim : t.foreground).child(share === null ? "—" : `${tokens(context.used)} / ${tokens(context.window)}`))))
+          .child(mini(`${lane.name}-cpu`, cols.cpu, bins, "cpu", t.ansi4, v?.cpu, "",
             v ? `${v.cores} vCPU · load ${v.load.toFixed(2)}${v.pressure ? ` · CPU pressure ${pct(v.pressure.cpu)}` : ""}` : null))
-          .child(mini(`${lane.name}-mem`, 212, bins, "mem", t.accent, v ? ratio(v.used, v.total) : null, v ? `${gib(v.used)} / ${gib(v.total)} GiB` : "", memTip));
+          .child(mini(`${lane.name}-mem`, cols.ram, bins, "mem", t.accent, v ? ratio(v.used, v.total) : null, v ? `${gib(v.used)} / ${gib(v.total)} GiB` : "", memTip));
       }));
   }
 
-  render(t, wide, full) {
+  /** `width`: the panel's width at zoom 1. */
+  render(t, width, full) {
     const { lanes } = model();
     const computers = lanes.filter(l => !l.pots).sort((a, b) => Number(b.self) - Number(a.self));
     const pots = lanes.filter(l => l.pots);
     const title = (text, count) => h_flex().h(22).gap(6).items_center().text_size(LABEL)
       .child(div().font_medium().text_color(t.muted).child(text)).child(div().text_color(t.dim).child(String(count)));
     // Compact, the cards and the Pots' table speak for themselves: their section titles give the height to the charts.
+    const plan = layoutOf(width, computers.length + 1, pots.length > 0);
     const machines = v_flex().min_w(0).gap(4).when(full, el => el.child(title("Machines", computers.length + 1)))
-      .child(h_flex().min_w(0).gap(10).items_stretch().children(this.machines(t, computers, full)));
-    const potList = v_flex().min_w(0).gap(4).when(full, el => el.child(title("Pots", pots.length))).child(this.pots(t, pots, full));
-    const content = wide ? h_flex().min_w(0).gap(14).items_start()
-      .child(machines.flex_1()).child(potList.w(700).flex_none())
+      .child(h_flex().min_w(0).gap(GAP_CARD).items_stretch().children(this.machines(t, computers, full, fitOf(plan.card))));
+    const potList = v_flex().min_w(0).gap(4).when(full, el => el.child(title("Pots", pots.length))).child(this.pots(t, pots, full, plan.pots));
+    const content = !pots.length ? machines
+      : plan.side ? h_flex().min_w(0).gap(GAP_SIDE).items_start()
+        .child(machines.flex_1()).child(potList.w(POTS[plan.pots].width).flex_none())
       : v_flex().min_w(0).gap(12).child(machines).child(potList);
     return v_flex().id("fleet-resources").flex_1().min_h(0).min_w(0).px(10).pb(10).text_size(SMALL).text_color(t.foreground)
       .overflow_y_scrollbar().mode("hover").child(content);

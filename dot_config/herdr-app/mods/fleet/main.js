@@ -84,7 +84,7 @@ export default class Fleet extends View {
             if (size.width !== this.width || size.height !== this.height) { this.width = size.width; this.height = size.height; cx.notify(); }
           })
           .children(tab === "Timeline" ? [timeline(t, this.width ?? null, header)]
-            : [header, this.part.render(t, (this.width ?? 0) / settings().zoom >= 970, full)]);
+            : [header, this.part.render(t, (this.width ?? 0) / settings().zoom, full)]);
       }
       // The bar draws before its copy's poller exists only during Herdr's check of the script.
       case "bar": return bar(t, cx => this.poller?.poll(cx));
