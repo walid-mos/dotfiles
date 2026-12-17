@@ -7,7 +7,9 @@
 //   { state: "no-vault-session", login } Inco only: the Infisical CLI holds no session on this Mac, and `login`
 //                                      is the command (argv) that logs it in
 // A snapshot holds one reading per source and the time it was taken. No snapshot yet means loading.
-// The Antigravity account lives on the Magpie host, where the quota collector shares agy's reading with Ops.
+// magpie's gateway reads most of its accounts, but not those whose vendor puts an account asked too often at risk
+// (Antigravity): the Ops quota collector on the magpie host reads those with the agent's own command, at most once an
+// hour for Herdr and Ops together, and the others it lists are the ones the gateway leaves out.
 // magpie knows nothing of the Inco account but what its key spent, so Inco's own figures come from its console,
 // read by inco.mjs (its header says how).
 // TypeSafe publishes no balance and its console turns away any client but a browser, so Jev's card shows what magpie
@@ -15,14 +17,12 @@
 import { exec, readTextFile, home, appHome, shared, setShared } from "herdr";
 
 // Shared state outlives the mod's code: the name changes with the shape of a reading, so an older one is never drawn.
-export const SNAPSHOT = "usage.snapshot.daily";
+export const SNAPSHOT = "usage.snapshot.accounts";
 export const POLL_MS = 60_000;
 // The console is two requests through its sign-in: read it less often than magpie, which answers from memory.
 const INCO_MS = 5 * 60_000;
-// The host throttles reads from Herdr and Ops together.
-const AGY_MS = 60 * 60_000;
-const AGY_REMOTE = "runuser -u magpie -- python3 /usr/local/lib/magpie-telemetry/collect-gemini-quota.py";
-const AGY = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "magpie", AGY_REMOTE];
+const OTHERS_MS = 60 * 60_000;
+const OTHERS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "magpie", "runuser -u magpie -- python3 /usr/local/lib/magpie-telemetry/collect-quotas.py"];
 // magpie prints every request of the last 30 days to count Jev's: read it less often than the quotas.
 const JEV_MS = 5 * 60_000;
 // awk sums Jev's calls, input tokens (the ones TypeSafe bills) and cost since each cutoff, on the host, so three lines
@@ -79,16 +79,18 @@ async function readInco() {
   return { ...JSON.parse(run.stdout), at: Date.now() };
 }
 
-async function readAgy() {
-  const run = await exec("ssh", AGY, { timeout: 65_000 });
-  if (run.code !== 0) throw new Error(run.stderr.trim() || `the Gemini quota collector exited with ${run.code}`);
-  const quota = JSON.parse(run.stdout);
-  const at = Date.parse(quota?.at);
-  if (quota?.provider !== "antigravity" || !Number.isFinite(at) || !quota.windows?.length) {
-    throw new Error("the Gemini quota collector returned no valid reading");
-  }
-  return { state: "ready", at, entry: { ...quota, readAt: quota.at } };
+/** The accounts magpie holds but its gateway does not read, in the gateway's entry shape. */
+async function readOthers() {
+  const run = await exec("ssh", OTHERS, { timeout: 130_000 });
+  if (run.code !== 0) throw new Error(run.stderr.trim() || `the quota collector exited with ${run.code}`);
+  const quotas = JSON.parse(run.stdout)?.quotas;
+  if (!quotas || typeof quotas !== "object") throw new Error("the quota collector returned no `quotas` map");
+  const entries = Object.values(quotas).filter((q) => q.source !== "magpie").map((q) => ({ ...q, readAt: q.at }));
+  return { state: "ready", at: Date.now(), entries };
 }
+
+/** Every account to show: the gateway's, then the ones only the collector reads. */
+export const accounts = (snap) => [snap?.quotas, snap?.others].flatMap((r) => r?.state === "ready" ? r.entries : []);
 
 /** Jev's calls since this Mac's midnight, over 7 days and over 30 days, as magpie counted them. */
 async function readJev() {
@@ -117,13 +119,13 @@ export async function refresh({ fresh = false } = {}) {
   }
   const last = snapshot();
   const kept = (r, ms) => !fresh && r?.state === "ready" && Date.now() - r.at < ms;
-  const [inco, agy, jev] = await Promise.all([
+  const [inco, others, jev] = await Promise.all([
     kept(last?.inco, INCO_MS) ? last.inco : readInco().catch(failed),
-    kept(last?.agy, AGY_MS) ? last.agy : readAgy().catch(failed),
+    kept(last?.others, OTHERS_MS) ? last.others : readOthers().catch(failed),
     kept(last?.jev, JEV_MS) ? last.jev : readJev().catch(failed),
   ]);
-  for (const r of new Set([quotas, limit, inco, agy, jev])) if (r.state === "failed") console.log(`usage: ${r.cause}`);
-  setShared(SNAPSHOT, { at: Date.now(), quotas, limit, inco, agy, jev });
+  for (const r of new Set([quotas, limit, inco, others, jev])) if (r.state === "failed") console.log(`usage: ${r.cause}`);
+  setShared(SNAPSHOT, { at: Date.now(), quotas, limit, inco, others, jev });
 }
 
 export const snapshot = () => shared(SNAPSHOT) ?? null;

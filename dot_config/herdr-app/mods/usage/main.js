@@ -2,7 +2,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, props, openOverlay, closeOverlay, run, window, checking } from "herdr";
-import { POLL_MS, incoScript, refresh, snapshot, providers, windowsOf, usedOf, counted, peak, budgetUsed } from "./data.js";
+import { POLL_MS, incoScript, refresh, snapshot, providers, accounts, windowsOf, usedOf, counted, peak, budgetUsed } from "./data.js";
 
 const WIDTH = 384, PAD = 10, CARD_PAD = 12;
 const BAR = WIDTH - 2 * PAD - 2 * CARD_PAD;
@@ -63,7 +63,8 @@ function height(snap) {
   let h = 46 + PAD;
   const card = (rows) => { h += 2 * CARD_PAD + 2 + 20 + rows + 8; };
   if (snap.quotas.state === "failed") card(70);
-  else for (const g of providers(snap.quotas.entries)) {
+  if (snap.others?.state === "failed") card(70);
+  for (const g of providers(accounts(snap))) {
     let rows = 0;
     for (const a of g.accounts) {
       rows += (g.accounts.length > 1 ? 30 : 0) + (a.balance ? 30 : 0) + (a.until ? 30 : 0) + (a.resets?.count > 0 ? 30 : 0) + (a.error ? 50 : 0) + (a.lastServedAt || a.readAt ? 27 : 0);
@@ -71,8 +72,6 @@ function height(snap) {
     }
     card(rows);
   }
-  if (snap.agy?.state === "ready") card(snap.agy.entry.windows.reduce((rows, w) => rows + (w.resetsAt ? 62 : 44), 27));
-  else if (snap.agy) card(70);
   if (snap.limit.state === "failed") card(70);
   else for (const _ of snap.limit.limits) card(62 + 27);
   if (snap.inco?.state === "ready") card(40 + 12 + 84 + snap.inco.days.at(-1).models.length * 24 + 12 + 96 + 44);
@@ -93,17 +92,16 @@ class Chip extends View {
     const items = [];
     const item = (lead, used) => h_flex().gap(5).items_center().flex_none().child(lead)
       .child(div().text_color(used >= 70 ? tone(t, used) : t.muted).child(pct(used)));
-    if (snap?.quotas.state === "ready") for (const g of providers(snap.quotas.entries)) {
+    for (const g of providers(accounts(snap))) {
       const used = peak(g);
       if (used !== null) items.push(item(mark(t, g.id, 13), used));
     }
-    if (snap?.agy?.state === "ready") items.push(item(mark(t, "antigravity", 13), peak(providers([snap.agy.entry])[0])));
     if (snap?.limit.state === "ready") for (const l of snap.limit.limits) {
       const used = budgetUsed(l);
       if (used !== null) items.push(item(div().text_color(t.dim).child("key"), used));
     }
     if (snap?.inco?.state === "ready") items.push(h_flex().gap(5).items_center().flex_none().child(mark(t, "inco", 13)).child(money(snap.inco.balance)));
-    const broken = snap && [snap.quotas, snap.limit, snap.inco, snap.agy, snap.jev].some((r) => r && r.state !== "ready");
+    const broken = snap && [snap.quotas, snap.limit, snap.inco, snap.others, snap.jev].some((r) => r && r.state !== "ready");
     return h_flex().size_full().pr(10).items_center().justify_end().bg(t.chrome).border_b(1).border_color(t.border)
       .child(h_flex().id("usage-chip").h(26).px(8).gap(11).items_center().rounded(6).text_size(11.8).text_color(t.muted)
         .hover((s) => s.bg(t.hover))
@@ -291,13 +289,10 @@ class Dropdown extends View {
     if (!snap) cards.push(this.skeleton(t, 0), this.skeleton(t, 1));
     else {
       if (snap.quotas.state === "failed") cards.push(this.failure(t, "f-quotas", "Subscriptions not readable", snap.quotas.cause));
-      else {
-        const groups = providers(snap.quotas.entries);
-        if (groups.length === 0) cards.push(this.failure(t, "f-empty", "No subscription", "magpie answered with no account."));
-        cards.push(...groups.map((g) => this.provider(t, g)));
-      }
-      if (snap.agy?.state === "ready") cards.push(this.provider(t, providers([snap.agy.entry])[0]));
-      else if (snap.agy?.state === "failed") cards.push(this.failure(t, "f-agy", "Antigravity not readable", snap.agy.cause));
+      const groups = providers(accounts(snap));
+      if (snap.quotas.state === "ready" && groups.length === 0) cards.push(this.failure(t, "f-empty", "No subscription", "magpie answered with no account."));
+      cards.push(...groups.map((g) => this.provider(t, g)));
+      if (snap.others?.state === "failed") cards.push(this.failure(t, "f-others", "Accounts the gateway leaves out not readable", snap.others.cause));
       const inco = snap.inco;
       if (inco?.state === "ready") cards.push(this.inco(t, inco));
       else if (inco?.state === "signed-out") cards.push(this.signedOut(t));
