@@ -129,14 +129,24 @@ function recoveredDiscordErrors(lines) {
   return recovered;
 }
 
-/**
- * Read the error lines and Discord delivery outcomes from one wake, in trace order.
- * Ordinary tool failures are handled by the agent. Delivery, model and judge failures and unknown errors need attention,
- * except when the trace shows delivery recovered after a Discord length rejection.
- */
+// Pots records the retry as a sibling of the failed request. Follow that sequence back from a successful model response.
+function recoveredChatGptErrors(lines, recovered) {
+  for (let index = lines.length - 1; index > 0; index--) {
+    const failed = /^model (\S+), .* out, error  .* ERROR provider_error: ChatGPT: connection lost mid-reply\b/.exec(lines[index]);
+    if (!failed || !lines[index - 1].startsWith("generation request → sleeping ")) continue;
+    if (!lines[index + 1]?.startsWith("generation retry → next=prepare ") ||
+        !lines[index + 2]?.startsWith("generation prepare → next=request ") ||
+        !lines[index + 3]?.startsWith("generation request → ")) continue;
+    const retry = /^model (\S+), .* out, (stop|toolUse|error)  /.exec(lines[index + 4] ?? "");
+    if (retry?.[1] === failed[1] && (retry[2] !== "error" || recovered.has(index + 4))) recovered.add(index);
+  }
+}
+
+/** Read the errors and recovery outcomes from one wake, in trace order. */
 export function parseTraceErrors(rawLines) {
   const lines = rawLines.map(line => line.replace(/^[\s│├└─]+/, "").trimEnd());
   const recovered = recoveredDiscordErrors(lines);
+  recoveredChatGptErrors(lines, recovered);
   let tool = null, text = null, serious = false, first = null;
   for (const [index, line] of lines.entries()) {
     if (recovered.has(index)) continue;

@@ -4,7 +4,7 @@ import { agents, appHome, exec, focused, hc, layout, machines, notify, panes, ru
 import * as pots from "./pots.js";
 import { PAST, build, failed, holds, rowId } from "./model.js";
 
-const DATA = "fleet.data", VERSION = 5;
+const DATA = "fleet.data", VERSION = 5, TRACE_ERROR_VERSION = 2;
 // How often each machine is asked: its bots and children, then the slower listings (wakes, routines, context).
 const FAST = 30000, SLOW = 300000, RECHECK = 3600000, DISCOVER = 60000;
 // How often the poller looks at whether a round is due: a window that shows again is asked about without a long wait.
@@ -23,7 +23,15 @@ const script = slow => [
   ...(slow ? [part("routines", "pots routine list"), part("context", "pots context"), part("trace", `pots trace -n ${WAKES}`),
     part("tz", "date +%z")] : []),
 ].join("\n");
-const errorsScript = ids => ids.map(id => `echo "@@errors ${id}"; if trace=$(pots trace ${id} 2>&1); then printf '%s\\n' "$trace" | grep -E 'ERROR|send send=[^ ]+ to=discord:[^ ]+ +result=sent |call channel=discord method=PATCH /channels/[0-9]+/messages/[0-9]+ |^content\\[BASE_TYPE_MAX_LENGTH\\]'; echo "@@exit 0"; else printf '%s\\n' "$trace"; echo "@@exit 1"; fi`).join("\n");
+const traceLines = [
+  "ERROR",
+  "send send=[^ ]+ to=discord:[^ ]+ +result=sent ",
+  "call channel=discord method=PATCH /channels/[0-9]+/messages/[0-9]+ ",
+  "^content\\[BASE_TYPE_MAX_LENGTH\\]",
+  "^[ │├└─]*generation (request|retry|prepare) → ",
+  "^[ │├└─]*model [^ ]+, .* out, (stop|toolUse)  ",
+].join("|");
+const errorsScript = ids => ids.map(id => `echo "@@errors ${id}"; if trace=$(pots trace ${id} 2>&1); then printf '%s\\n' "$trace" | grep -E '${traceLines}'; echo "@@exit 0"; else printf '%s\\n' "$trace"; echo "@@exit 1"; fi`).join("\n");
 
 function parts(stdout) {
   const out = {};
@@ -203,11 +211,11 @@ export class Poller {
     }
   }
 
-  // Read each failed wake's errors and subsequent Discord delivery outcomes once.
+  // Read each failed wake's trace once per classifier version.
   async classify(on, key) {
     for (let round = 0; round < 4; round++) {
       const known = data().errors;
-      const ids = (data().machines[key]?.wakes ?? []).filter(w => w.error && !(w.id in known) && /^[0-9a-f]{12}$/.test(w.id)).map(w => w.id).slice(-BATCH);
+      const ids = (data().machines[key]?.wakes ?? []).filter(w => w.error && known[w.id]?.version !== TRACE_ERROR_VERSION && /^[0-9a-f]{12}$/.test(w.id)).map(w => w.id).slice(-BATCH);
       if (!ids.length) return;
       const result = await exec("bash", ["-lc", errorsScript(ids)], { on, timeout: 120000 });
       const got = parts(result.stdout).errors ?? [];
@@ -215,9 +223,10 @@ export class Poller {
       change(next => {
         for (const p of got) {
           const lines = p.lines.filter(l => l.trim());
-          next.errors[p.arg] = p.exit === 0 && lines.some(line => line.includes("ERROR "))
+          const summary = p.exit === 0 && lines.some(line => line.includes("ERROR "))
             ? pots.parseTraceErrors(lines)
             : { serious: true, text: p.exit === 0 ? "see its trace" : `could not read trace: ${lines[0] ?? "pots trace failed"}` };
+          next.errors[p.arg] = { ...summary, version: TRACE_ERROR_VERSION };
         }
         const kept = new Set(Object.values(next.machines).flatMap(m => (m.wakes ?? []).map(w => w.id)));
         for (const id of Object.keys(next.errors)) if (!kept.has(id)) delete next.errors[id];
