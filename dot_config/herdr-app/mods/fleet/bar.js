@@ -1,23 +1,12 @@
-// The bar at the bottom of the window: one line that is always there. It shows and hides the timeline, opens the
-// machine menu, and says which routine starts next and how fresh all of it is.
+// The bottom bar shows and hides the panel and reports the next routine and the freshness of the Pot data.
 import { div } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
-import { closeOverlay, exec, openOverlay, props } from "herdr";
-import * as metrics from "./metrics.js";
+import { h_flex } from "gpui-base";
 import { clock, span } from "./model.js";
-import { model, setView, timelineShown, toggleTimeline } from "./store.js";
-import { LABEL, SMALL, TEXT, icon, meter } from "./ui.js";
+import { model, timelineShown, toggleTimeline } from "./store.js";
+import { SMALL, icon } from "./ui.js";
 
-// The menu: the height of a line, and how often its load and memory are read again while it is open.
-const LINE = 30, SAMPLE = 2000;
 // A Pot that has not answered for this long is said to be stale: four of the poller's rounds.
 const STALE = 120000;
-
-export function openMachines() {
-  const count = model().names.length;
-  // Far below the window: Herdr keeps a popup inside it, so the menu lands in the bottom-left corner, over its button.
-  openOverlay({ mod: "fleet", kind: "popup", width: 640, height: LINE * (count + 1) + 23, at: { x: 8, y: 100000 }, props: { view: "machines" } });
-}
 
 /** `refresh(cx)`: asks the machines now. */
 export function bar(t, refresh) {
@@ -38,11 +27,9 @@ export function bar(t, refresh) {
   return h_flex().size_full().min_w(0).pl(8).pr(10).gap(2).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(SMALL).text_color(t.muted)
     .child(hit(h_flex().id("timeline-toggle").size(22).flex_none().items_center().justify_center().text_color(shown ? t.foreground : t.muted)
       .when(shown, el => el.bg(t.selected))
-      .tooltip(shown ? "Hide the timeline" : "Show the timeline: what each machine did and what its routines will start").on_click(toggleTimeline))
+      .tooltip(shown ? "Hide the bottom panel" : "Show Timeline and Resources").on_click(toggleTimeline))
       .child(icon("panel", 14)))
-    .child(hit(h_flex().id("machines").h(22).px(7).gap(6).flex_none().items_center()
-      .tooltip("Each machine's load and memory, and each Pot's context").on_click(openMachines))
-      .child(div().whitespace_nowrap().child("Machines")).child(icon("chevrons-up-down", 11)))    .child(div().flex_1())
+    .child(div().flex_1())
     .when(Boolean(m.next), el => el.child(h_flex().id("bar-next").h(22).px(7).gap(6).flex_none().items_center().whitespace_nowrap()
       .tooltip(`Next routine, in ${span(m.next.at - now)}: ${m.next.tip}`)
       .child(icon("clock", 13).text_color(t.dim)).child(`${m.next.name} · ${m.next.machine}`).child(div().text_color(t.dim).child(clock(m.next.at))))
@@ -50,82 +37,4 @@ export function bar(t, refresh) {
     .child(hit(h_flex().id("bar-fresh").h(22).px(7).gap(6).flex_none().items_center().whitespace_nowrap().text_color(fresh[1]).tooltip(fresh[2])
       .on_click((_e, cx) => refresh(cx)))
       .child(icon("refresh", 12)).child(fresh[0]));
-}
-
-/**
- * The menu: a line per machine, with what belongs to the machine and to nothing in the sidebar: how full its Pot's
- * context is, its load and its memory, the last two read again every two seconds while the menu is open (`live`
- * false: never, for Herdr's check of the script). A click shows the machine in the sidebar: a Pot's own view, the
- * agents for the others.
- */
-export class Machines {
-  constructor(cx, live) {
-    // name -> { value: { load, cores, total, used } } | { why }
-    this.samples = {};
-    this.busy = new Set();
-    if (!live) return;
-    this.sample(cx);
-    cx.timer.every(SAMPLE, cx => this.sample(cx));
-  }
-
-  sample(cx) {
-    for (const l of model().lanes) {
-      // A machine that has not answered yet is not asked again.
-      if (l.down || this.busy.has(l.name)) continue;
-      this.busy.add(l.name);
-      cx.spawn(async cx => {
-        let next;
-        try {
-          const got = await exec("sh", ["-c", metrics.SCRIPT], { on: l.self ? null : l.name, timeout: 8000 });
-          if (got.code !== 0) throw new Error(`exited ${got.code}: ${(got.stderr || got.stdout).trim().split("\n")[0] ?? ""}`);
-          next = { value: metrics.parse(got.stdout) };
-        } catch (error) {
-          next = { why: String(error?.message ?? error) };
-        }
-        this.busy.delete(l.name);
-        this.samples[l.name] = next;
-        cx.notify();
-      });
-    }
-  }
-
-  render(t) {
-    const m = model();
-    const choose = lane => { setView(lane.pots ? lane.name : "agents"); const id = props()?.overlay; if (id) closeOverlay(id); };
-    const cell = (id, width, tip, children) => h_flex().id(id).w(width).flex_none().gap(7).items_center().text_size(SMALL).text_color(t.muted)
-      .when(Boolean(tip), el => el.tooltip(tip)).children(children);
-    const gib = mib => (mib / 1024).toFixed(1);
-    const item = (name, lane) => {
-      const pot = name && m.data.machines[name]?.pots ? m.data.machines[name] : null;
-      const selected = Boolean(lane) && m.view === (lane.pots ? name : "agents");
-      const full = pot?.context ? pot.context.used / pot.context.window : null;
-      const sample = name ? this.samples[name] : null, v = sample?.value;
-      const unread = sample?.why ? [div().text_color(t.blocked).child("no reading")] : name && !lane?.down ? [div().text_color(t.dim).child("reading")] : [];
-      const head = text => [div().text_size(LABEL).text_color(t.dim).child(text)];
-      return h_flex().id(`machine-${name ?? "head"}`).h(LINE).px(9).gap(10).flex_none().items_center().rounded(6).whitespace_nowrap()
-        .when(Boolean(name), el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click(() => choose(lane)))
-        .when(selected, el => el.bg(t.selected))
-        .when(Boolean(lane?.down), el => el.opacity(0.5))
-        .child(h_flex().size(16).flex_none().items_center().justify_center()
-          .child(!name ? div() : lane.pots ? icon("bot", 14).text_color(t.accent) : icon("terminal", 13).text_color(t.muted)))
-        .child(h_flex().flex_1().min_w(0).gap(7).items_center().when(selected, el => el.font_medium())
-          .child(div().min_w(0).truncate().when(!name, el => el.text_size(LABEL).text_color(t.dim)).child(name ?? "Machine"))
-          .when(Boolean(lane?.role), el => el.child(div().min_w(0).truncate().font_normal().text_size(SMALL).text_color(t.dim).child(lane.role)))
-          .when(Boolean(lane?.self), el => el.child(div().flex_none().font_normal().text_size(SMALL).text_color(t.dim).child("this computer")))
-          .when(Boolean(lane?.down), el => el.child(div().flex_none().font_normal().text_size(SMALL).text_color(t.dim).child("unreachable"))))
-        .child(!name ? cell("head-context", 84, null, head("Pot context"))
-          : cell(`context-${name}`, 84, full === null ? null : `${Math.round(pot.context.used / 1000)}k of ${Math.round(pot.context.window / 1000)}k tokens${pot.context.compactAt ? `, compacts at ${Math.round(pot.context.compactAt / pot.context.window * 100)}%` : ""}`,
-            full === null ? [] : [meter(t, full), `${Math.round(full * 100)}%`]))
-        .child(!name ? cell("head-load", 84, null, head("Load"))
-          : cell(`load-${name}`, 84, v ? `load ${v.load.toFixed(2)} over the last minute, on ${v.cores} cores` : sample?.why ?? null,
-            v ? [meter(t, v.load / v.cores), v.load.toFixed(2)] : unread))
-        .child(!name ? cell("head-memory", 142, null, head("Memory"))
-          : cell(`memory-${name}`, 142, v ? `${v.used} of ${v.total} MiB in use` : null,
-            v ? [meter(t, v.used / v.total), `${gib(v.used)} of ${gib(v.total)} GiB`] : []));
-    };
-    return v_flex().size_full().p(5).bg(t.popover).text_size(TEXT).text_color(t.foreground)
-      .child(item(null, null))
-      .child(div().h(1).flex_none().my(4).bg(t.border))
-      .children(m.lanes.map(l => item(l.name, l)));
-  }
 }

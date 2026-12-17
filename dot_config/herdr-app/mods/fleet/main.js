@@ -1,23 +1,27 @@
 // The fleet layout's panels: one mod, one copy per region. `props().view` says which region a copy draws:
-// "top", "queue", "head", "detail", "timeline" or "bar"; with no view it is the machine menu.
+// "top", "queue", "head", "detail", "timeline" or "bar".
 // The copy with `poll: true` (the bar's, the one region that is always shown) asks the machines and listens for the
 // mod's commands.
 import { View } from "gpui-kit";
-import { checking, exec, nextCommand, notify, props, theme } from "herdr";
-import { Machines, bar, openMachines } from "./bar.js";
+import { v_flex } from "gpui-base";
+import { checking, exec, nextCommand, notify, props, setShared, settings, shared, theme } from "herdr";
+import { bar } from "./bar.js";
 import { AgentNamer } from "./naming.js";
 import { Queue, top } from "./queue.js";
+import { Resources } from "./resources.js";
 import { Detail, head } from "./stage.js";
 import { Poller, cycleView, data, step, toggleTimeline } from "./store.js";
-import { timeline } from "./timeline.js";
+import { panelHeader, timeline } from "./timeline.js";
+
+const panelTab = () => shared("fleet.panel") === "Resources" ? "Resources" : "Timeline";
 
 export default class Fleet extends View {
   init(_props, cx) {
     const p = props() ?? {};
-    this.view = p.view ?? "machines";
+    this.view = p.view ?? "top";
     if (this.view === "queue") this.part = new Queue();
     else if (this.view === "detail") this.part = new Detail(cx);
-    else if (this.view === "machines") this.part = new Machines(cx, !checking());
+    else if (this.view === "timeline") this.part = new Resources(cx, !checking(), () => panelTab() === "Resources");
     if (!p.poll || checking()) return;
     this.poller = new Poller(cx);
     new AgentNamer(cx);
@@ -27,8 +31,7 @@ export default class Fleet extends View {
         // A command that fails must not end the loop: the next ones would be lost without a word.
         try {
           const stop = /^stop\/([^/]+)\/(c\d+)$/.exec(command);
-          if (command === "machines") openMachines();
-          else if (command === "timeline") toggleTimeline();
+          if (command === "timeline") toggleTimeline();
           else if (command === "next") step(1);
           else if (command === "prev") step(-1);
           else if (command === "view-next") cycleView(1);
@@ -66,12 +69,22 @@ export default class Fleet extends View {
       case "queue": return this.part.render(t);
       case "head": return head(t);
       case "detail": return this.part.render(t, cx);
-      // The timeline places each routine's name where it has room, which takes its width in pixels.
-      case "timeline": return timeline(t, this.width ?? null).id("fleet-timeline")
-        .on_size_change((size, cx) => { if (size.width !== this.width) { this.width = size.width; cx.notify(); } });
+      case "timeline": {
+        const tab = panelTab();
+        const header = panelHeader(t, tab, (next, cx) => {
+          if (next === tab) return;
+          setShared("fleet.panel", next);
+          if (next === "Resources") this.part.sample(cx);
+          cx.notify();
+        });
+        return v_flex().id("fleet-timeline").size_full().min_h(0).min_w(0).bg(t.chrome).border_t(1).border_color(t.border)
+          .on_size_change((size, cx) => { if (size.width !== this.width) { this.width = size.width; cx.notify(); } })
+          .children(tab === "Timeline" ? [timeline(t, this.width ?? null, header)]
+            : [header, this.part.render(t, (this.width ?? 0) / settings().zoom >= 900)]);
+      }
       // The bar draws before its copy's poller exists only during Herdr's check of the script.
       case "bar": return bar(t, cx => this.poller?.poll(cx));
-      default: return this.part.render(t);
+      default: return top(t);
     }
   }
 }

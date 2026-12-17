@@ -70,8 +70,19 @@ export function laneMarks(t, l, m, now, room) {
   return marks;
 }
 
+export function panelHeader(t, tab, select) {
+  const button = name => h_flex().id(`fleet-tab-${name.toLowerCase()}`).h(22).px(8).flex_none().items_center().rounded(5)
+    .cursor_pointer().text_color(tab === name ? t.foreground : t.muted)
+    .when(tab === name, el => el.bg(t.selected).font_medium())
+    .hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => select(name, cx)).child(name);
+  return h_flex().h(30).flex_none().pl(8).gap(8).items_center().text_size(LABEL)
+    .child(h_flex().id("timeline-hide").size(22).flex_none().items_center().justify_center().rounded(5).cursor_pointer().text_color(t.muted)
+      .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip("Hide the bottom panel").on_click(toggleTimeline).child(icon("chevron-down", 14)))
+    .child(h_flex().gap(2).flex_none().child(button("Timeline")).child(button("Resources")));
+}
+
 /** `width`: the block's width in window pixels, or null before it was first laid out. */
-export function timeline(t, width) {
+export function timeline(t, width, header) {
   const m = model();
   const now = Date.now();
   const here = x(m, now);
@@ -93,11 +104,8 @@ export function timeline(t, width) {
 
   const key = (swatch, label) => h_flex().gap(6).items_center().child(swatch).child(label);
   const ticks = hours.filter(at => Math.abs(x(m, at) - here) > 4 && x(m, at) < 98).map(at => div().absolute().left(along(m, at)).ml(-15).top(2).child(clock(at)));
-  return v_flex().size_full().min_h(0).pr(EDGE).bg(t.chrome).border_t(1).border_color(t.border).text_color(t.foreground)
-    .child(h_flex().h(30).flex_none().pl(8).gap(8).items_center().text_size(LABEL)
-      .child(h_flex().id("timeline-hide").size(22).flex_none().items_center().justify_center().rounded(5).cursor_pointer().text_color(t.muted)
-        .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip("Hide the timeline").on_click(toggleTimeline).child(icon("chevron-down", 14)))
-      .child(div().font_medium().text_color(t.muted).child("Timeline"))
+  return v_flex().flex_1().min_h(0).pr(EDGE).text_color(t.foreground)
+    .child(header
       .child(div().text_color(t.dim).child(`${clock(m.from)} to ${clock(m.to)}`))
       .child(div().flex_1())
       .child(h_flex().gap(16).text_color(t.dim)
