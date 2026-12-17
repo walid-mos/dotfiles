@@ -206,7 +206,7 @@ export class Resources {
     const v = down ? null : entry?.latest;
     return v_flex().id(`resource-${key}`).flex_1().flex_basis(0).min_w(320).p(10).gap(6).rounded(8).border(1).border_color(t.border)
       .bg(tint(t.foreground, 0.025)).when(Boolean(down), el => el.opacity(0.55))
-      .when(Boolean(onClick), el => el.cursor_pointer().hover(s => s.border_color(tint(t.foreground, 0.3))).on_click(onClick))
+      .when(Boolean(onClick), el => el.hover(s => s.border_color(tint(t.foreground, 0.3))).on_click(onClick))
       .child(h_flex().h(22).min_w(0).gap(7).items_center().whitespace_nowrap()
         .child(icon(glyph, 14).text_color(t.muted))
         .child(div().flex_none().text_size(TEXT).font_medium().child(name))
@@ -274,7 +274,7 @@ export class Resources {
         const compact = context?.compactAt && context.window ? context.compactAt / context.window : null;
         const near = share !== null && compact !== null && share >= compact * 0.85;
         const memTip = v ? `${v.used} of ${v.total} MiB used inside the VM (MemTotal − MemAvailable) · swap ${gib(v.swapUsed)} / ${gib(v.swapTotal)} GiB${v.pressure ? ` · memory pressure ${pct(v.pressure.memory)}` : ""}` : entry?.why ?? null;
-        return row().id(`resource-pot-${lane.name}`).border_t(1).border_color(t.border).cursor_pointer().hover(s => s.bg(t.hover))
+        return row().id(`resource-pot-${lane.name}`).border_t(1).border_color(t.border).hover(s => s.bg(t.hover))
           .when(Boolean(lane.down), el => el.opacity(0.55)).on_click(() => setView(lane.name))
           .child(h_flex().id(`pot-name-${lane.name}`).flex_1().min_w(120).gap(7).items_center()
             .tooltip([lane.name, lane.role, entry?.why].filter(Boolean).join(" · "))
