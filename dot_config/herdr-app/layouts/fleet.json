@@ -129,7 +129,7 @@
       "id": "timeline",
       "type": "block",
       "size": {
-        "px": 330
+        "px": 200
       },
       "min": 160,
       "max": 520,

@@ -209,6 +209,10 @@ export const visible = () => window()?.visible !== false;
 /** The timeline is a block of the layout: Herdr keeps whether it is shown, with the layout's other clicks. */
 export const timelineShown = () => { const node = find(layout(), "timeline"); return Boolean(node) && !node.hidden; };
 export const toggleTimeline = () => run("layout.toggle", { id: "timeline" });
+/** The bottom panel's two heights: compact (the hour's charts only) and full (axes and every figure). */
+export const PANEL_COMPACT = 200, PANEL_FULL = 360;
+/** Gives the bottom panel its compact height (`full` false) or its full one. */
+export const sizePanel = full => run("layout.resize", { id: "timeline", px: full ? PANEL_FULL : PANEL_COMPACT });
 
 /** Where a Pot keeps its records on its machine, or null while its status has not said. */
 export function database(pot) {

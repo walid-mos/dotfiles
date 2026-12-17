@@ -10,7 +10,7 @@ import { AgentNamer } from "./naming.js";
 import { Queue, top } from "./queue.js";
 import { Resources } from "./resources.js";
 import { Detail, head } from "./stage.js";
-import { Poller, cycleView, data, step, toggleTimeline } from "./store.js";
+import { PANEL_COMPACT, PANEL_FULL, Poller, cycleView, data, step, toggleTimeline } from "./store.js";
 import { panelHeader, timeline } from "./timeline.js";
 
 const panelTab = () => shared("fleet.panel") === "Timeline" ? "Timeline" : "Resources";
@@ -71,16 +71,20 @@ export default class Fleet extends View {
       case "detail": return this.part.render(t, cx);
       case "timeline": {
         const tab = panelTab();
+        // The view follows the panel's height, whether set by the button or by dragging its border.
+        const full = (this.height ?? 0) / settings().zoom >= (PANEL_COMPACT + PANEL_FULL) / 2;
         const header = panelHeader(t, tab, (next, cx) => {
           if (next === tab) return;
           setShared("fleet.panel", next);
           if (next === "Resources") this.part.sample(cx);
           cx.notify();
-        });
+        }, full);
         return v_flex().id("fleet-timeline").size_full().min_h(0).min_w(0).bg(t.chrome).border_t(1).border_color(t.border)
-          .on_size_change((size, cx) => { if (size.width !== this.width) { this.width = size.width; cx.notify(); } })
+          .on_size_change((size, cx) => {
+            if (size.width !== this.width || size.height !== this.height) { this.width = size.width; this.height = size.height; cx.notify(); }
+          })
           .children(tab === "Timeline" ? [timeline(t, this.width ?? null, header)]
-            : [header, this.part.render(t, (this.width ?? 0) / settings().zoom >= 970)]);
+            : [header, this.part.render(t, (this.width ?? 0) / settings().zoom >= 970, full)]);
       }
       // The bar draws before its copy's poller exists only during Herdr's check of the script.
       case "bar": return bar(t, cx => this.poller?.poll(cx));

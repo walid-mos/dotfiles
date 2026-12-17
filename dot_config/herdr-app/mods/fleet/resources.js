@@ -14,7 +14,8 @@ const SHOWN_MS = 2000, HIDDEN_MS = 15000;
 const HOUR = 3600, BINS = 60;
 // After this long without a Proxmox point, the whole hour is read again rather than continued.
 const GAP = 120;
-const CHART = 36, MINI = 18;
+// Chart heights: a full card's, a compact card's, a Pot row's.
+const CHART = 36, SHORT = 26, MINI = 18;
 
 const finite = Number.isFinite;
 const pct = v => !finite(v) ? "—" : `${v < 10 ? v.toFixed(1) : v.toFixed(0)}%`;
@@ -79,15 +80,16 @@ function area(bins, field, key, colour) {
 
 /**
  * A minute per step: the minute's average, solid, over its peak, faint. `grid`: the 50 % and 100 % lines with their
- * labels and the peak, for a full chart; a mini chart has only the average.
+ * labels and the peak, for a full chart; a mini chart has only the average. `labels`: false leaves the lines unlabelled,
+ * for a chart too short to hold them.
  */
-function chart(t, id, bins, field, colour, height, grid) {
+function chart(t, id, bins, field, colour, height, grid, labels = grid) {
   const line = top => div().absolute().left(0).right(0).top(top).h(1).bg(tint(t.foreground, 0.08));
   const plot = div().id(`${id}-plot`).relative().flex_1().min_w(0).h(height).border_b(1).border_color(t.border)
     .when(grid, el => el.tooltip("A step a minute: solid is the minute's average, faint is its peak"))
     .when(grid, el => el.child(line(0)).child(line(Math.round(height / 2))))
     .children([grid ? area(bins, field, "peak", tint(colour, 0.3)) : null, area(bins, field, "avg", colour)].filter(Boolean));
-  if (!grid) return plot;
+  if (!labels) return plot;
   return h_flex().h(height).min_w(0).gap(6)
     .child(plot)
     .child(div().relative().w(28).h(height).flex_none().text_size(MICRO).text_color(t.dim)
@@ -176,9 +178,9 @@ export class Resources {
   }
 
   /** One metric of a machine: its name, value, detail, hour average and peak, and its chart. */
-  metric(t, id, label, colour, value, detail, hour, bins, field) {
+  metric(t, id, label, colour, value, detail, hour, bins, field, full) {
     const s = hour?.[field];
-    return v_flex().min_w(0).gap(3)
+    return v_flex().min_w(0).gap(full ? 3 : 2)
       .child(h_flex().h(20).min_w(0).gap(7).items_center().whitespace_nowrap()
         .child(swatch(colour))
         .child(div().w(30).flex_none().text_color(t.muted).child(label))
@@ -187,11 +189,15 @@ export class Resources {
         .child(div().flex_none().text_size(LABEL).text_color(t.dim)
           .tooltip(`Over the last hour: average ${pct(s?.avg)}, highest minute ${pct(s?.peak)}`)
           .child(s ? `avg ${pct(s.avg)} · peak ${pct(s.peak)}` : "")))
-      .child(chart(t, id, bins, field, colour, CHART, true));
+      .child(full ? chart(t, id, bins, field, colour, CHART, true) : chart(t, id, bins, field, colour, SHORT, true, false));
   }
 
   /** A machine as a card: who it is, how fresh, CPU and memory over the hour, then its other figures. */
-  card(t, { key, glyph, name, sub, cpuDetail, memDetail, mem, footer, down, onClick }) {
+  /**
+   * `full`: the hour's time axis and every figure under the charts; compact keeps the charts, with the figures that
+   * matter most (`brief`: [cpu, memory] text added to each detail) in place of the rows under them.
+   */
+  card(t, full, { key, glyph, name, sub, cpuDetail, memDetail, mem, footer, brief, down, onClick }) {
     const entry = this.series.get(key);
     const end = entry?.end ?? Date.now() / 1000;
     const points = entry?.points ?? [];
@@ -204,7 +210,9 @@ export class Resources {
       : [`${age > 30 ? "stale · " : ""}${age} s ago${since && end - since < HOUR - 300 ? ` · since ${clock(since * 1000)}` : ""}`,
         age > 30 ? t.working : t.dim, since ? `History kept since ${clock(since * 1000)}` : null];
     const v = down ? null : entry?.latest;
-    return v_flex().id(`resource-${key}`).flex_1().flex_basis(0).min_w(320).p(10).gap(6).rounded(8).border(1).border_color(t.border)
+    const extra = !full && v && brief ? brief(v) : [null, null];
+    const detail = (text, more) => [text, more].filter(Boolean).join(" · ");
+    return v_flex().id(`resource-${key}`).flex_1().flex_basis(0).min_w(320).p(full ? 10 : 8).gap(full ? 6 : 4).rounded(8).border(1).border_color(t.border)
       .bg(tint(t.foreground, 0.025)).when(Boolean(down), el => el.opacity(0.55))
       .when(Boolean(onClick), el => el.hover(s => s.border_color(tint(t.foreground, 0.3))).on_click(onClick))
       .child(h_flex().h(22).min_w(0).gap(7).items_center().whitespace_nowrap()
@@ -212,20 +220,21 @@ export class Resources {
         .child(div().flex_none().text_size(TEXT).font_medium().child(name))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(sub))
         .child(div().flex_none().max_w(220).truncate().text_size(LABEL).text_color(status[1]).when(Boolean(status[2]), el => el.tooltip(status[2])).child(status[0])))
-      .child(this.metric(t, `${key}-cpu`, "CPU", t.ansi4, v ? v.cpu ?? v.cpuPct : null, v ? cpuDetail(v) : "", entry?.hour, bins, "cpu"))
-      .child(this.metric(t, `${key}-mem`, "RAM", t.accent, v ? mem(v) : null, v ? memDetail(v) : "", entry?.hour, bins, "mem"))
-      .child(h_flex().h(14).min_w(0).pr(34).justify_between().text_size(MICRO).text_color(t.dim)
-        .child(clock((end - HOUR) * 1000)).child(clock((end - HOUR / 2) * 1000)).child("now"))
-      .children(footer(v).map(stats => h_flex().h(18).min_w(0).gap(14).items_center().overflow_hidden().whitespace_nowrap().text_size(LABEL)
+      .child(this.metric(t, `${key}-cpu`, "CPU", t.ansi4, v ? v.cpu ?? v.cpuPct : null, v ? detail(cpuDetail(v), extra[0]) : "", entry?.hour, bins, "cpu", full))
+      .child(this.metric(t, `${key}-mem`, "RAM", t.accent, v ? mem(v) : null, v ? detail(memDetail(v), extra[1]) : "", entry?.hour, bins, "mem", full))
+      .when(full, el => el.child(h_flex().h(14).min_w(0).pr(34).justify_between().text_size(MICRO).text_color(t.dim)
+        .child(clock((end - HOUR) * 1000)).child(clock((end - HOUR / 2) * 1000)).child("now")))
+      .children(!full ? [] : footer(v).map(stats => h_flex().h(18).min_w(0).gap(14).items_center().overflow_hidden().whitespace_nowrap().text_size(LABEL)
         .children(stats.filter(Boolean).map(([label, value, tip, warn]) => h_flex().flex_none().gap(4).when(Boolean(tip), el => el.id(`${key}-${label}`).tooltip(tip))
           .child(div().text_color(t.dim).child(label)).child(div().text_color(warn ? t.working : t.muted).child(value))))));
   }
 
-  machines(t, lanes) {
-    const proxmox = this.card(t, {
+  machines(t, lanes, full) {
+    const proxmox = this.card(t, full, {
       key: "pve", glyph: "server", name: "Proxmox", sub: `pve · from Ops${finite(this.series.get("pve")?.latest?.uptimeSec) ? ` · up ${uptime(this.series.get("pve").latest.uptimeSec)}` : ""}`,
       cpuDetail: v => `${v.cores} cores`, mem: v => ratio(v.ramBytes, v.ramLimitBytes),
       memDetail: v => `${gib(v.ramBytes / 1048576)} / ${gib(v.ramLimitBytes / 1048576)} GiB`,
+      brief: v => [`pressure ${pct(v.pressurePct?.["cpu.some"])}`, `pressure ${pct(v.pressurePct?.["memory.some"])} · swap ${gib(v.swapBytes / 1048576)} GiB`],
       footer: v => {
         const p = v?.pressurePct ?? {};
         return [
@@ -239,13 +248,14 @@ export class Resources {
         ];
       },
     });
-    const computer = lane => this.card(t, {
+    const computer = lane => this.card(t, full, {
       key: lane.name, glyph: "terminal", name: lane.name,
       sub: [lane.self ? "this computer" : lane.role, finite(this.series.get(lane.name)?.latest?.uptime) ? `up ${uptime(this.series.get(lane.name).latest.uptime)}` : null].filter(Boolean).join(" · "),
       down: lane.down ? (lane.down.since ? `unreachable since ${clock(lane.down.since)}` : "unreachable") : null,
       onClick: () => setView("agents"),
       cpuDetail: v => `${v.cores} cores · load ${v.load.toFixed(2)}`, mem: v => ratio(v.used, v.total),
       memDetail: v => `${gib(v.used)} / ${gib(v.total)} GiB`,
+      brief: v => [null, finite(v.swapUsed) ? `swap ${gib(v.swapUsed)} GiB` : null],
       footer: v => [[["Swap", `${gib(v?.swapUsed)} / ${gib(v?.swapTotal)} GiB`, null, v && v.swapUsed / v.swapTotal >= 0.8],
         v?.compressed !== null && v?.compressed !== undefined ? ["Compressed", `${gib(v.compressed)} GiB`, "Memory macOS holds compressed"] : null,
         v?.pressure ? ["RAM pressure", pct(v.pressure.memory), "Share of the last 10 s some task waited for memory", v.pressure.memory >= 5] : null]],
@@ -253,10 +263,10 @@ export class Resources {
     return [proxmox, ...lanes.map(computer)];
   }
 
-  pots(t, lanes) {
+  pots(t, lanes, full) {
     const m = model();
     const head = (width, text) => div().w(width).flex_none().child(text);
-    const row = () => h_flex().h(32).px(10).gap(12).min_w(0).items_center().whitespace_nowrap();
+    const row = () => h_flex().h(full ? 32 : 26).px(10).gap(12).min_w(0).items_center().whitespace_nowrap();
     const mini = (id, width, bins, field, colour, value, text, tip) => h_flex().w(width).flex_none().gap(8).items_center().id(id).when(Boolean(tip), el => el.tooltip(tip))
       .child(div().w(76).flex_none().child(chart(t, id, bins, field, colour, MINI, false)))
       .child(div().w(36).flex_none().font_medium().text_color(t.foreground).child(pct(value)))
@@ -294,15 +304,16 @@ export class Resources {
       }));
   }
 
-  render(t, wide) {
+  render(t, wide, full) {
     const { lanes } = model();
     const computers = lanes.filter(l => !l.pots).sort((a, b) => Number(b.self) - Number(a.self));
     const pots = lanes.filter(l => l.pots);
     const title = (text, count) => h_flex().h(22).gap(6).items_center().text_size(LABEL)
       .child(div().font_medium().text_color(t.muted).child(text)).child(div().text_color(t.dim).child(String(count)));
-    const machines = v_flex().min_w(0).gap(4).child(title("Machines", computers.length + 1))
-      .child(h_flex().min_w(0).gap(10).flex_wrap().items_stretch().children(this.machines(t, computers)));
-    const potList = v_flex().min_w(0).gap(4).child(title("Pots", pots.length)).child(this.pots(t, pots));
+    // Compact, the cards and the Pots' table speak for themselves: their section titles give the height to the charts.
+    const machines = v_flex().min_w(0).gap(4).when(full, el => el.child(title("Machines", computers.length + 1)))
+      .child(h_flex().min_w(0).gap(10).flex_wrap().items_stretch().children(this.machines(t, computers, full)));
+    const potList = v_flex().min_w(0).gap(4).when(full, el => el.child(title("Pots", pots.length))).child(this.pots(t, pots, full));
     const content = wide ? h_flex().min_w(0).gap(14).items_start()
       .child(machines.flex_1()).child(potList.w(700).flex_none())
       : v_flex().min_w(0).gap(12).child(machines).child(potList);

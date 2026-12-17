@@ -4,7 +4,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { settings } from "herdr";
 import { clock } from "./model.js";
-import { model, picked, setView, toggleTimeline } from "./store.js";
+import { model, picked, setView, sizePanel, toggleTimeline } from "./store.js";
 import { LABEL, SMALL, icon, tint } from "./ui.js";
 
 const NAMES = 132, LANE = 24, TICK = 7200000, EDGE = 14;
@@ -70,7 +70,8 @@ export function laneMarks(t, l, m, now, room) {
   return marks;
 }
 
-export function panelHeader(t, tab, select) {
+/** `full`: whether the panel is tall enough for the full view; its button switches to the other height. */
+export function panelHeader(t, tab, select, full) {
   const button = name => h_flex().id(`fleet-tab-${name.toLowerCase()}`).h(22).px(8).flex_none().items_center().rounded(5)
     .cursor_pointer().text_color(tab === name ? t.foreground : t.muted)
     .when(tab === name, el => el.bg(t.selected).font_medium())
@@ -78,7 +79,11 @@ export function panelHeader(t, tab, select) {
   return h_flex().h(30).flex_none().pl(8).gap(8).items_center().text_size(LABEL)
     .child(h_flex().id("timeline-hide").size(22).flex_none().items_center().justify_center().rounded(5).cursor_pointer().text_color(t.muted)
       .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip("Hide the bottom panel").on_click(toggleTimeline).child(icon("chevron-down", 14)))
-    .child(h_flex().gap(2).flex_none().child(button("Resources")).child(button("Timeline")));
+    .child(h_flex().gap(2).flex_none().child(button("Resources")).child(button("Timeline")))
+    .child(div().flex_1())
+    .child(h_flex().id("panel-size").size(22).mr(8).flex_none().items_center().justify_center().rounded(5).cursor_pointer().text_color(t.muted)
+      .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(full ? "Compact panel" : "Expand panel: axes and every figure")
+      .on_click(() => sizePanel(!full)).child(icon(full ? "minimize" : "maximize", 13)));
 }
 
 /** `width`: the block's width in window pixels, or null before it was first laid out. */
