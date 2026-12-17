@@ -2,7 +2,7 @@
 // an hour of CPU and memory, then the Pots with their context, CPU and memory.
 import { PathBuilder, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { exec } from "herdr";
+import { exec, setShared, shared } from "herdr";
 import * as metrics from "./metrics.js";
 import { clock } from "./model.js";
 import { model, setView, timelineShown, visible } from "./store.js";
@@ -152,6 +152,26 @@ export class Resources {
     entry.bins = binsOf(entry.points, entry.end);
     entry.hour = { cpu: summary(entry.points, "cpu"), mem: summary(entry.points, "mem") };
     this.series.set(key, entry);
+    this.publish();
+  }
+
+  /**
+   * Shares the latest readings as `fleet.resources` for the bottom bar, which draws them while the panel is hidden:
+   * { machines: [{ name, cpu, mem }] (whole percents, null when unknown or older than a minute), pots: count }.
+   * Written only when a rounded figure changes, since every write re-renders every copy of the mod.
+   */
+  publish() {
+    const { lanes } = model();
+    const computers = lanes.filter(l => !l.pots).sort((a, b) => Number(b.self) - Number(a.self));
+    const now = Date.now();
+    const machines = [["pve", "Proxmox"], ...computers.map(l => [l.name, l.name])].map(([key, name]) => {
+      const e = this.series.get(key);
+      const p = e && !e.why && e.at && now - e.at < 60000 ? e.points.at(-1) : null;
+      const whole = n => Number.isFinite(n) ? Math.round(n) : null;
+      return { name, cpu: whole(p?.cpu), mem: whole(p?.mem) };
+    });
+    const next = { machines, pots: lanes.filter(l => l.pots).length };
+    if (JSON.stringify(next) !== JSON.stringify(shared("fleet.resources"))) setShared("fleet.resources", next);
   }
 
   /** Asks every machine and Ops now. */

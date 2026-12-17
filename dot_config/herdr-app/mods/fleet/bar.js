@@ -1,5 +1,6 @@
-// The bottom bar shows and hides the panel and reports the next routine and the freshness of the Pot data.
+// The bottom bar shows and hides the panel, sums up the machines' CPU and RAM while the panel is hidden, and reports the next routine and the freshness of the Pot data.
 import { div } from "gpui-kit";
+import { setShared, shared } from "herdr";
 import { h_flex } from "gpui-base";
 import { clock, span } from "./model.js";
 import { model, timelineShown, toggleTimeline } from "./store.js";
@@ -7,6 +8,8 @@ import { SMALL, icon } from "./ui.js";
 
 // A Pot that has not answered for this long is said to be stale: four of the poller's rounds.
 const STALE = 120000;
+// A machine's CPU or RAM from this share up is drawn in the warning colour.
+const HIGH = 85;
 
 /** `refresh(cx)`: asks the machines now. */
 export function bar(t, refresh) {
@@ -15,6 +18,10 @@ export function bar(t, refresh) {
   const shown = timelineShown();
   const hit = el => el.rounded(6).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground));
   const rule = () => div().w(1).h(14).flex_none().mx(4).bg(t.border);
+  const summary = shared("fleet.resources");
+  const figure = (label, value) => h_flex().flex_none().gap(3).items_center()
+    .child(div().text_color(t.dim).child(label))
+    .child(div().min_w(28).text_color(value >= HIGH ? t.working : t.foreground).child(value === null ? "—" : `${value}%`));
   // How fresh the Pots' part is: the oldest answer among the Pots that can be reached.
   const asked = m.lanes.filter(l => l.pots && !l.down).map(l => m.data.machines[l.name]?.fastAt).filter(Boolean);
   const oldest = asked.length ? Math.min(...asked) : null;
@@ -29,6 +36,13 @@ export function bar(t, refresh) {
       .when(shown, el => el.bg(t.selected))
       .tooltip(shown ? "Hide the bottom panel" : "Show Resources and Timeline").on_click(toggleTimeline))
       .child(icon("panel", 14)))
+    .when(!shown && Boolean(summary?.machines?.length), el => el.child(hit(h_flex().id("bar-resources").h(22).px(7).gap(12).min_w(0).flex_shrink(1)
+      .items_center().whitespace_nowrap().overflow_hidden().tooltip("Open Resources")
+      .on_click(() => { setShared("fleet.panel", "Resources"); toggleTimeline(); }))
+      .children(summary.machines.map(m => h_flex().flex_none().gap(5).items_center()
+        .child(div().text_color(t.muted).child(m.name))
+        .child(figure("CPU", m.cpu)).child(figure("RAM", m.mem))))
+      .when(summary.pots > 0, el => el.child(div().flex_none().text_color(t.muted).child(`${summary.pots} Pot${summary.pots > 1 ? "s" : ""}`)))))
     .child(div().flex_1())
     .when(Boolean(m.next), el => el.child(h_flex().id("bar-next").h(22).px(7).gap(6).flex_none().items_center().whitespace_nowrap()
       .tooltip(`Next routine, in ${span(m.next.at - now)}: ${m.next.tip}`)
