@@ -5,15 +5,18 @@
 channel   = "repo-updates"
 token_env = "{{ if eq .chezmoi.hostname "mac-studio" }}RELAY_TOKEN_MAC_STUDIO{{ else }}RELAY_TOKEN_MACBOOK{{ end }}"
 
+# On the Mac Studio, a change to what the golden VM template holds (the public Pi harness, the dotfiles it records)
+# queues a refresh of that template; `vmfactory template refresh --enqueue` returns at once and debounces bursts.
+
 [[repo]]
 name      = "walid-mos/pi-agent"
 path      = "~/.pi/agent"
-post_sync = ""
+post_sync = "{{ if eq .chezmoi.hostname "mac-studio" }}$HOME/.cargo/bin/vmfactory template refresh --enqueue --trigger walid-mos/pi-agent{{ end }}"
 
 [[repo]]
 name      = "walid-mos/dotfiles"
 path      = "~/.dotfiles"
-post_sync = "chezmoi apply --exclude=scripts --no-tty"
+post_sync = "chezmoi apply --exclude=scripts --no-tty{{ if eq .chezmoi.hostname "mac-studio" }} && $HOME/.cargo/bin/vmfactory template refresh --enqueue --trigger walid-mos/dotfiles{{ end }}"
 
 [[repo]]
 name      = "walid-mos/pi-accor"
@@ -28,4 +31,4 @@ post_sync = ""
 [[repo]]
 name      = "walid-mos/pi-vendor"
 path      = "~/.config/pi/pi-vendor"
-post_sync = ""
+post_sync = "{{ if eq .chezmoi.hostname "mac-studio" }}$HOME/.cargo/bin/vmfactory template refresh --enqueue --trigger walid-mos/pi-vendor{{ end }}"
