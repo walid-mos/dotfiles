@@ -1,1 +1,7 @@
 export ZDOTDIR="$HOME/.config/zsh"
+
+# SSH commands skip .zprofile, so add Homebrew to non-interactive, non-login shells.
+if [[ ! -o login && ! -o interactive && -d /opt/homebrew/bin ]]; then
+  typeset -U path
+  path+=(/opt/homebrew/bin /opt/homebrew/sbin)
+fi
