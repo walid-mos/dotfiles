@@ -11,65 +11,71 @@ AC="${BATS_TEST_DIRNAME}/../bin/fbx-autoclean"
 DAY=86400
 
 setup() {
-  NOW=$(date +%s); OLD=$(( NOW - 31 * DAY )); RECENT=$(( NOW - 5 * DAY ))
+  NOW=$(date +%s); OLD=$(( NOW - 31 * DAY )); RECENT=$(( NOW - 12 * 3600 ))
   T="$BATS_TEST_TMPDIR"
   echo '[{"mac":"AA:AA:AA:AA:AA:01","ip":"192.0.2.10"}]' > "$T/leases.json"
 }
 
-host() { # mac active last_time_reachable(vide = absent)
-  jq -nc --arg m "$1" --argjson a "$2" --arg t "${3-}" \
-    '{id:("ether-" + ($m|ascii_downcase)), active:$a, primary_name:("h-" + $m), l2ident:{id:$m, type:"mac_address"}}
-     + (if $t == "" then {} else {last_time_reachable: ($t|tonumber)} end)'
+host() { # MAC and optional JSON overrides on a never-reachable ghost record
+  local changes='{}'
+  [ -n "${2-}" ] && changes="$2"
+  jq -nc --arg mac "$1" --argjson first "$OLD" --argjson changes "$changes" \
+    '{id:("ether-" + ($mac|ascii_downcase)), active:false, reachable:false, persistent:false,
+      primary_name:"", first_activity:$first, last_activity:0, last_time_reachable:0,
+      l3connectivities:[], l2ident:{id:$mac, type:"mac_address"}} + $changes'
 }
 sel() { "$AC" --select "$T/hosts.json" "$T/leases.json" "$NOW" ${1:+"$1"}; }
 macs() { jq -r '[.[].mac] | sort | join(" ")'; }
 
-@test "sélection : seul l'inactif de plus de 30 j sans bail est retenu (et les entrées corrompues)" {
-  jq -n --argjson a "$(host 00:00:00:00:00:01 true "$OLD")" \
-        --argjson b "$(host 00:00:00:00:00:02 false "$RECENT")" \
-        --argjson c "$(host 00:00:00:00:00:03 false "$OLD")" \
-        --argjson d "$(host AA:AA:AA:AA:AA:01 false "$OLD")" \
-        --argjson e "$(host 00:00:00:00:00:05 false 0)" \
-        --argjson f "$(host 00:00:00:00:00:06 false)" \
-        '{pub: [$a,$b,$c,$d,$e,$f], wifiguest: []}' > "$T/hosts.json"
-  # actif, récent, avec bail : gardés ; vieux sans bail, 0, absent : retenus
-  [ "$(sel | macs)" = "00:00:00:00:00:03 00:00:00:00:00:05 00:00:00:00:00:06" ]
+@test "selection keeps active, previously reachable, persistent, active-L3 and brand-new hosts" {
+  jq -n --argjson active "$(host 00:00:00:00:00:01 '{"active":true}')" \
+        --argjson seen_old "$(host 00:00:00:00:00:02 "{\"last_time_reachable\":$OLD}")" \
+        --argjson last_act "$(host 00:00:00:00:00:03 "{\"last_activity\":$OLD}")" \
+        --argjson persistent "$(host 00:00:00:00:00:04 '{"persistent":true}')" \
+        --argjson has_l3 "$(host 00:00:00:00:00:05 '{"l3connectivities":[{"addr":"192.0.2.5","active":false}]}')" \
+        --argjson brand_new "$(host 00:00:00:00:00:06 "{\"first_activity\":$RECENT}")" \
+        --argjson ghost_zero "$(host 00:00:00:00:00:07)" \
+        --argjson ghost_absent "$(host 00:00:00:00:00:08 | jq 'del(.last_time_reachable, .last_activity, .l3connectivities, .first_activity)')" \
+        '{pub: [$active,$seen_old,$last_act,$persistent,$has_l3,$brand_new,$ghost_zero,$ghost_absent], wifiguest: []}' > "$T/hosts.json"
+  [ "$(sel | macs)" = "00:00:00:00:00:07 00:00:00:00:00:08" ]
 }
 
-@test "sélection : la MAC d'un bail protège quelle que soit la casse" {
-  jq -n --argjson d "$(host aa:aa:aa:aa:aa:01 false "$OLD")" '{pub: [$d], wifiguest: []}' > "$T/hosts.json"
-  [ "$(sel | jq length)" = 0 ]
+@test "static leases protect MAC addresses regardless of case" {
+  jq -n --argjson leased "$(host aa:aa:aa:aa:aa:01)" --argjson ghost "$(host 00:00:00:00:00:02)" \
+    '{pub: [$leased,$ghost], wifiguest: []}' > "$T/hosts.json"
+  [ "$(sel | macs)" = "00:00:00:00:00:02" ]
   echo '[{"mac":"aa:aa:aa:aa:aa:01"}]' > "$T/leases.json"
-  jq -n --argjson d "$(host AA:AA:AA:AA:AA:01 false "$OLD")" '{pub: [$d], wifiguest: []}' > "$T/hosts.json"
+  jq -n --argjson leased "$(host AA:AA:AA:AA:AA:01)" '{pub: [$leased], wifiguest: []}' > "$T/hosts.json"
   [ "$(sel | jq length)" = 0 ]
 }
 
-@test "sélection : interface wifiguest couverte, iface reportée" {
-  jq -n --argjson g "$(host 00:00:00:00:00:07 false "$OLD")" '{pub: [], wifiguest: [$g]}' > "$T/hosts.json"
+@test "guest Wi-Fi participates in selection" {
+  jq -n --argjson ghost "$(host 00:00:00:00:00:07)" '{pub: [], wifiguest: [$ghost]}' > "$T/hosts.json"
   [ "$(sel | jq -r '.[0].iface + " " + .[0].id')" = "wifiguest ether-00:00:00:00:00:07" ]
 }
 
-@test "sélection : limite à 30 jours (29 j gardé, 31 j retenu)" {
-  jq -n --argjson a "$(host 00:00:00:00:00:08 false $(( NOW - 29 * DAY )))" \
-        --argjson b "$(host 00:00:00:00:00:09 false $(( NOW - 31 * DAY )))" '{pub: [$a,$b], wifiguest: []}' > "$T/hosts.json"
+@test "24h grace period keeps newly created entries and selects older ghosts" {
+  jq -n --argjson within "$(host 00:00:00:00:00:08 "{\"first_activity\":$(( NOW - 23 * 3600 ))}")" \
+        --argjson beyond "$(host 00:00:00:00:00:09 "{\"first_activity\":$(( NOW - 25 * 3600 ))}")" \
+        '{pub: [$within,$beyond], wifiguest: []}' > "$T/hosts.json"
   [ "$(sel | macs)" = "00:00:00:00:00:09" ]
 }
 
-@test "sélection : jamais la machine qui l'exécute" {
-  jq -n --argjson a "$(host 00:00:00:00:00:0A false "$OLD")" '{pub: [$a], wifiguest: []}' > "$T/hosts.json"
+@test "local MAC addresses are protected" {
+  jq -n --argjson local "$(host 00:00:00:00:00:0A)" '{pub: [$local], wifiguest: []}' > "$T/hosts.json"
   echo '["00:00:00:00:00:0a"]' > "$T/self.json"
   [ "$(sel "$T/self.json" | jq length)" = 0 ]
 }
 
-# --- garde-fous, avec un faux fbx
+# --- guards with a fake fbx binary
 
-fake_fbx() { # $1 = nombre d'hôtes fantômes, $2 = réponse des baux (JSON)
+fake_fbx() { # $1 = number of ghost hosts, $2 = static lease API response JSON
   cat > "$T/fbx" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >> "$T/calls"
 case "\$1 \$2" in
   "get dhcp/static_lease/") echo '$2' ;;
-  "get lan/browser/pub/") jq -nc --argjson n $1 --argjson t $OLD '{success:true, result:[range(\$n) | {id:("ether-00:00:00:00:01:" + (if . < 16 then "0" else "" end) + (. | tostring)), active:false, last_time_reachable:\$t, primary_name:"x", l2ident:{id:("00:00:00:00:01:" + (if . < 16 then "0" else "" end) + (. | tostring))}}]}' ;;
+  "get lan/browser/pub/") jq -nc --argjson n $1 --argjson f $OLD '{success:true, result:[range(\$n) | (if . < 16 then "0" else "" end) + (. | tostring) | {id:("ether-00:00:00:00:01:" + .), active:false, persistent:false, last_time_reachable:0, last_activity:0, first_activity:\$f, primary_name:"", l2ident:{id:("00:00:00:00:01:" + .)}}]}' ;;
   "get lan/browser/wifiguest/") echo '{"success":true,"result":[]}' ;;
   delete*) echo '{"success":true}' ;;
 esac
@@ -78,27 +84,24 @@ EOF
 }
 LEASES='{"success":true,"result":[{"mac":"AA:AA:AA:AA:AA:01"}]}'
 
-@test "plafond : 21 candidats → rien supprimé, sortie en erreur" {
-  fake_fbx 21 "$LEASES"
-  run "$AC" --apply
-  [ "$status" -ne 0 ]
-  ! grep -q '^delete' "$T/calls"
-  [ "$(jq -r 'select(.event=="abort") | .candidates' <<<"$output")" = 21 ]
-}
-
-@test "plafond : 20 candidats → supprimés en --apply (contrôle positif)" {
-  fake_fbx 20 "$LEASES"
+@test "apply deletes large ghost batches without an arbitrary cap" {
+  fake_fbx 30 "$LEASES"
   run "$AC" --apply
   [ "$status" -eq 0 ]
-  [ "$(grep -c '^delete lan/browser/pub/ether-' "$T/calls")" = 20 ]
+  [ "$(grep -c '^delete lan/browser/pub/ether-' "$T/calls")" = 30 ]
+  [ "$(jq -s '.[-1] | select(.event=="summary" and .mode=="apply") | .deleted' <<<"$output")" = 30 ]
 }
 
-@test "dry-run par défaut : aucun DELETE" {
+@test "dry-run by default and with --dry-run sends no DELETE" {
   fake_fbx 3 "$LEASES"
-  run "$AC"
-  [ "$status" -eq 0 ]
-  ! grep -q '^delete' "$T/calls"
-  [ "$(jq -s '[.[] | select(.event=="would_delete")] | length' <<<"$output")" = 3 ]
+  for flag in "" "--dry-run"; do
+    rm -f "$T/calls"
+    if [ -n "$flag" ]; then run "$AC" "$flag"; else run "$AC"; fi
+    [ "$status" -eq 0 ]
+    ! grep -q '^delete' "$T/calls"
+    [ "$(jq -s '[.[] | select(.event=="would_delete")] | length' <<<"$output")" = 3 ]
+    [ "$(jq -s '.[-1].mode' <<<"$output")" = '"dry-run"' ]
+  done
 }
 
 @test "baux vides ou en erreur → rien supprimé, sortie en erreur" {

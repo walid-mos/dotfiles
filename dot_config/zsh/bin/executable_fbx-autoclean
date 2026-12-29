@@ -1,22 +1,21 @@
 #!/usr/bin/env zsh
-# fbx-autoclean : supprime de la liste d'hôtes de la Freebox les entrées fantômes
-# (plan ~/Desktop/pi/plans/done/HANDOFF-freebox-autoclean.md, §3 et §4).
+# fbx-autoclean: removes never-reachable ghost host entries from the Freebox LAN table.
 #
-#   fbx-autoclean            dry-run (par défaut) : liste ce qui serait supprimé, ne touche à rien
-#   fbx-autoclean --apply    supprime réellement
+#   fbx-autoclean [--dry-run]  default dry-run: lists ghost entries without deleting
+#   fbx-autoclean --apply      deletes matching ghost entries
 #   fbx-autoclean --select HOSTS.json LEASES.json NOW [SELF_MACS.json]
-#                            sélection seule, fonction pure (tests sur fixtures)
+#                              pure selection filter (fixture tests)
 #
-# Un hôte est supprimé si et seulement si : inactif, ET vu pour la dernière fois il y a plus de 30 jours (ou jamais :
-# last_time_reachable absent ou 0), ET sa MAC n'est celle d'aucun bail statique. Jamais la machine qui l'exécute.
-# Garde-fous : plus de 20 candidats → rien supprimé, sortie en erreur ; baux introuvables ou vides → rien supprimé.
-# Journal : une ligne JSON par hôte (stdout, donc journald sous systemd) et un résumé par passage.
+# A host is deleted iff it is inactive, non-persistent, has never been reachable
+# (last_time_reachable == 0, last_activity == 0, no l3connectivities), is older than
+# FBX_AUTOCLEAN_GRACE_SEC (24 h by default, or has no first_activity), and its MAC is
+# neither in static DHCP leases nor on this machine.
+# Guard: if static leases are unreadable or empty, abort without deleting anything.
 emulate -L zsh
 setopt no_unset pipe_fail extended_glob
 
 : ${FBX_BIN:=${0:A:h}/fbx}
-: ${FBX_AUTOCLEAN_DAYS:=30}
-: ${FBX_AUTOCLEAN_MAX:=20}
+: ${FBX_AUTOCLEAN_GRACE_SEC:=86400}
 IFACES=(pub wifiguest)
 
 SELECT='
@@ -25,13 +24,17 @@ def up: ascii_upcase;
 | ($self | map(up)) as $S
 | [ $hosts | to_entries[] | .key as $iface | (.value // [])[]
     | select(.active == false)
-    | select((.last_time_reachable // 0) == 0 or .last_time_reachable < ($now - $days * 86400))
+    | select((.persistent // false) == false)
+    | select((.last_time_reachable // 0) == 0)
+    | select((.last_activity // 0) == 0)
+    | select(((.l3connectivities // []) | length) == 0)
+    | select((.first_activity // 0) == 0 or .first_activity < ($now - $grace_sec))
     | (.l2ident.id // "" | up) as $mac
     | select($mac != "" and ($L | index($mac)) == null and ($S | index($mac)) == null)
     | {iface: $iface, id, mac: $mac, primary_name: (.primary_name // ""), last_time_reachable: (.last_time_reachable // 0)} ]'
 
 select_hosts() { # HOSTS LEASES NOW [SELF]
-  jq -n --slurpfile h $1 --slurpfile l $2 --argjson now $3 --argjson days $FBX_AUTOCLEAN_DAYS \
+  jq -n --slurpfile h $1 --slurpfile l $2 --argjson now $3 --argjson grace_sec $FBX_AUTOCLEAN_GRACE_SEC \
     --argjson self "$( [[ -n ${4-} ]] && cat $4 || print '[]' )" \
     '$h[0] as $hosts | $l[0] as $leases | '"$SELECT"
 }
@@ -50,8 +53,8 @@ fi
 apply=0
 case ${1-} in
   --apply) apply=1 ;;
-  '') ;;
-  *) print -u2 "usage: fbx-autoclean [--apply]"; exit 1 ;;
+  ''|--dry-run) ;;
+  *) print -u2 "usage: fbx-autoclean [--dry-run|--apply]"; exit 1 ;;
 esac
 
 tmp=$(mktemp -d); trap 'rm -rf $tmp' EXIT
@@ -74,10 +77,6 @@ self_macs > $tmp/self.json
 
 select_hosts $tmp/hosts.json $tmp/leases.json $(date +%s) $tmp/self.json > $tmp/cand.json || abort "sélection en erreur"
 n=$(jq length $tmp/cand.json)
-if (( n > FBX_AUTOCLEAN_MAX )); then
-  jlog --argjson n $n --argjson max $FBX_AUTOCLEAN_MAX '{date:$date, event:"abort", reason:"plafond dépassé, rien supprimé", candidates:$n, max:$max}'
-  exit 3
-fi
 
 deleted=0 failed=0
 for k in $(jq -r 'keys[]' $tmp/cand.json); do
