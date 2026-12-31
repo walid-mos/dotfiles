@@ -8,8 +8,8 @@
 //                                      is the command (argv) that logs it in
 // A snapshot holds one reading per source and the time it was taken. No snapshot yet means loading.
 // magpie's gateway reads most of its accounts, but not those whose vendor puts an account asked too often at risk
-// (Antigravity): the Ops quota collector on the magpie host reads those with the agent's own command, at most once an
-// hour for Herdr and Ops together, and the others it lists are the ones the gateway leaves out.
+// (Antigravity): it lists such an account with no window and the reason. The Ops quota collector on the magpie host reads
+// those with the agent's own command and decides alone when the vendor may be asked; `accounts` joins the two.
 // magpie knows nothing of the Inco account but what its key spent, so Inco's own figures come from its console,
 // read by inco.mjs (its header says how).
 // TypeSafe publishes no balance and its console turns away any client but a browser, so Jev's card shows what magpie
@@ -21,7 +21,10 @@ export const SNAPSHOT = "usage.snapshot.accounts";
 export const POLL_MS = 60_000;
 // The console is two requests through its sign-in: read it less often than magpie, which answers from memory.
 const INCO_MS = 5 * 60_000;
-const OTHERS_MS = 60 * 60_000;
+// Asking the collector is not asking the vendor: on the host, collect-quotas.py answers a poll from its cache and asks
+// Google at most once an hour, only while the account is in use. `--refresh`, for a person's click, still meets its
+// 10-minute floor and the pause it takes after a refusal. So this only sets how soon a reading taken there shows here.
+const OTHERS_MS = 15 * 60_000;
 const OTHERS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "magpie", "runuser -u magpie -- python3 /usr/local/lib/magpie-telemetry/collect-quotas.py"];
 // magpie prints every request of the last 30 days to count Jev's: read it less often than the quotas.
 const JEV_MS = 5 * 60_000;
@@ -79,9 +82,10 @@ async function readInco() {
   return { ...JSON.parse(run.stdout), at: Date.now() };
 }
 
-/** The accounts magpie holds but its gateway does not read, in the gateway's entry shape. */
-async function readOthers() {
-  const run = await exec("ssh", OTHERS, { timeout: 130_000 });
+/** The accounts magpie holds but its gateway does not read, in the gateway's entry shape.
+ *  `fresh` asks the collector for a new reading, within its own limits: for a person's click, never a poll. */
+async function readOthers(fresh = false) {
+  const run = await exec("ssh", fresh ? [...OTHERS, "--refresh"] : OTHERS, { timeout: 130_000 });
   if (run.code !== 0) throw new Error(run.stderr.trim() || `the quota collector exited with ${run.code}`);
   const quotas = JSON.parse(run.stdout)?.quotas;
   if (!quotas || typeof quotas !== "object") throw new Error("the quota collector returned no `quotas` map");
@@ -89,8 +93,37 @@ async function readOthers() {
   return { state: "ready", at: Date.now(), entries };
 }
 
-/** Every account to show: the gateway's, then the ones only the collector reads. */
-export const accounts = (snap) => [snap?.quotas, snap?.others].flatMap((r) => r?.state === "ready" ? r.entries : []);
+const sameAccount = (q, o) => (q.provider === o.source || q.provider === o.provider)
+  && String(q.user ?? "").toLowerCase() === String(o.user ?? "").toLowerCase();
+// `readAt` first: the collector passes the gateway's on, and the gateway's `asOf` is a hair later for the same reading.
+const readTime = (a) => Date.parse(a.readAt ?? a.asOf) || 0;
+
+/** One account from the gateway's entry and the collector's: the one with windows, the newer when both have some, the
+ *  collector's when neither has (its error is the real one). What only the other knows of the account is kept, and so is
+ *  the collector's error unless the gateway read the account since: a refusal must show over older windows.
+ *  The collector dates its error by `errorAt`, its `at` staying the time its windows were measured. */
+function joined(gate, other) {
+  const g = windowsOf(gate).length > 0, o = windowsOf(other).length > 0;
+  const [won, lost] = g && (!o || readTime(gate) > readTime(other)) ? [gate, other] : [other, gate];
+  const entry = { ...won };
+  for (const k of ["plan", "lastServedAt", "last"]) if (entry[k] == null && lost[k] != null) entry[k] = lost[k];
+  const refused = Date.parse(other.errorAt) || readTime(other);
+  if (won === gate && other.error && (!refused || refused >= readTime(gate))) entry.error = other.error;
+  return entry;
+}
+
+/** Every account to show, once each: the gateway's, then the ones only the collector lists. */
+export function accounts(snap) {
+  const [gate, others] = [snap?.quotas, snap?.others].map((r) => r?.state === "ready" ? r.entries : []);
+  const left = new Set(others);
+  const entries = gate.map((q) => {
+    const o = others.find((e) => left.has(e) && sameAccount(q, e));
+    if (!o) return q;
+    left.delete(o);
+    return joined(q, o);
+  });
+  return [...entries, ...left];
+}
 
 /** Jev's calls since this Mac's midnight, over 7 days and over 30 days, as magpie counted them. */
 async function readJev() {
@@ -121,7 +154,7 @@ export async function refresh({ fresh = false } = {}) {
   const kept = (r, ms) => !fresh && r?.state === "ready" && Date.now() - r.at < ms;
   const [inco, others, jev] = await Promise.all([
     kept(last?.inco, INCO_MS) ? last.inco : readInco().catch(failed),
-    kept(last?.others, OTHERS_MS) ? last.others : readOthers().catch(failed),
+    kept(last?.others, OTHERS_MS) ? last.others : readOthers(fresh).catch(failed),
     kept(last?.jev, JEV_MS) ? last.jev : readJev().catch(failed),
   ]);
   for (const r of new Set([quotas, limit, inco, others, jev])) if (r.state === "failed") console.log(`usage: ${r.cause}`);
@@ -132,11 +165,14 @@ export const snapshot = () => shared(SNAPSHOT) ?? null;
 
 /** Accounts grouped by provider, the user's own first, in the order magpie gave otherwise. */
 const ORDER = ["claude", "codex", "gemini", "antigravity", "inco"];
+// The gateway names Antigravity after the agent that serves it, the collector after the vendor: one provider.
+const ALIAS = { "agy-tui": { id: "antigravity", name: "Antigravity" } };
 export function providers(entries) {
   const groups = new Map();
   for (const e of entries) {
-    const id = String(e.provider ?? e.name ?? "unknown");
-    if (!groups.has(id)) groups.set(id, { id, name: e.name ?? id, accounts: [] });
+    const given = String(e.provider ?? e.name ?? "unknown"), alias = ALIAS[given.toLowerCase()];
+    const id = alias?.id ?? given;
+    if (!groups.has(id)) groups.set(id, { id, name: alias?.name ?? e.name ?? id, accounts: [] });
     groups.get(id).accounts.push(e);
   }
   const rank = (g) => { const i = ORDER.indexOf(g.id.toLowerCase()); return i < 0 ? ORDER.length : i; };

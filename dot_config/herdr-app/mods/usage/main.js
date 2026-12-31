@@ -7,7 +7,7 @@ import { POLL_MS, incoScript, refresh, snapshot, providers, accounts, windowsOf,
 const WIDTH = 384, PAD = 10, CARD_PAD = 12;
 const BAR = WIDTH - 2 * PAD - 2 * CARD_PAD;
 const MAX_HEIGHT = 720;
-const ICONS = { claude: "icons/claude.svg", codex: "icons/codex.svg", gemini: "icons/gemini.svg", antigravity: "icons/antigravity.svg" };
+const ICONS = { claude: "icons/claude.svg", codex: "icons/codex.svg", gemini: "icons/gemini.svg", antigravity: "icons/antigravity.svg", "agy-tui": "icons/antigravity.svg" };
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
